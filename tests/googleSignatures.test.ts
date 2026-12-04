@@ -53,3 +53,35 @@ test("chat redaction leaves thought signatures intact", () => {
   expect(record.content[0].thoughtSignature).toBe(signature);
   expect(record.content[0].arguments.key).toBe("[REDACTED_API_KEY]");
 });
+
+test("chat redaction still redacts signature-named fields outside content parts", () => {
+  const key = `sk-${"a".repeat(20)}`;
+  const line = JSON.stringify({
+    content: [
+      {
+        type: "toolCall",
+        thoughtSignature: { key },
+        arguments: { thoughtSignature: key, nested: { textSignature: key } },
+      },
+      { type: "text", text: "hi", thoughtSignature: key },
+    ],
+  });
+  const record = JSON.parse(redactJsonl(line));
+  expect(record.content[0].thoughtSignature.key).toBe("[REDACTED_API_KEY]");
+  expect(record.content[0].arguments.thoughtSignature).toBe("[REDACTED_API_KEY]");
+  expect(record.content[0].arguments.nested.textSignature).toBe("[REDACTED_API_KEY]");
+  expect(record.content[1].thoughtSignature).toBe("[REDACTED_API_KEY]");
+});
+
+test("chat redaction keeps thinking and text signatures on their parts", () => {
+  const signature = `AIza${"c".repeat(40)}`;
+  const line = JSON.stringify({
+    content: [
+      { type: "thinking", thinking: "x", thinkingSignature: signature },
+      { type: "text", text: "y", textSignature: signature },
+    ],
+  });
+  const record = JSON.parse(redactJsonl(line));
+  expect(record.content[0].thinkingSignature).toBe(signature);
+  expect(record.content[1].textSignature).toBe(signature);
+});

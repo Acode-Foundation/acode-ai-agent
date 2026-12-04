@@ -11,7 +11,12 @@ export function redactSecrets(text: string): string {
     .replace(/\b(AIza[A-Za-z0-9_-]{20,})\b/g, "[REDACTED_API_KEY]");
 }
 
-const SIGNATURE_KEYS = new Set(["thoughtSignature", "thinkingSignature", "textSignature"]);
+/** The signature field each assistant content part carries; values are opaque provider bytes. */
+const SIGNATURE_FIELDS: Record<string, string> = {
+  toolCall: "thoughtSignature",
+  thinking: "thinkingSignature",
+  text: "textSignature",
+};
 
 function redactDeep(value: unknown): unknown {
   if (typeof value === "string") return redactSecrets(value);
@@ -20,11 +25,13 @@ function redactDeep(value: unknown): unknown {
     const record = value as Record<string, unknown>;
     // Image payloads are base64, never secrets; leave them byte-identical.
     if (record.type === "image" && typeof record.data === "string") return record;
+    // Provider signatures are base64 and must round-trip byte-identical; only the string signature
+    // of a known content part is kept, so anything nested elsewhere is still redacted.
+    const signature = typeof record.type === "string" ? SIGNATURE_FIELDS[record.type] : undefined;
     return Object.fromEntries(
       Object.entries(record).map(([key, item]) => [
         key,
-        // Opaque provider signatures are base64 and must round-trip byte-identical.
-        SIGNATURE_KEYS.has(key) ? item : redactDeep(item),
+        key === signature && typeof item === "string" ? item : redactDeep(item),
       ]),
     );
   }
