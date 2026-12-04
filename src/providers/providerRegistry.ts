@@ -27,6 +27,11 @@ import { xaiProvider } from "@earendil-works/pi-ai/providers/xai";
 import { xiaomiProvider } from "@earendil-works/pi-ai/providers/xiaomi";
 import { zaiProvider } from "@earendil-works/pi-ai/providers/zai";
 import type { PortableCredentialStore } from "../platform/credentials";
+import {
+  acceptsSignaturePlaceholder,
+  isGoogleApi,
+  withFunctionCallSignatures,
+} from "./googleSignatures";
 import type { ProviderId } from "../core/types";
 import { nativeFetch } from "../platform/nativeHttp";
 import { mergeCatalogOverlay } from "./catalogOverlay";
@@ -556,15 +561,11 @@ function withNativeFetch(models: MutableModels): MutableModels {
   const classify = models.classify.bind(models);
   // complete(), completeSimple(), and fetchDeferred() delegate to these streams.
   models.stream = (model, context, options) =>
-    stream(
-      model,
-      context,
-      Object.assign({}, options, { fetch: providerFetch(model, options?.fetch) }),
-    );
+    stream(model, context, Object.assign({}, options, requestOptions(model, options)));
   models.streamSimple = (model, context, options) =>
-    streamSimple(model, context, { ...options, fetch: providerFetch(model, options?.fetch) });
+    streamSimple(model, context, { ...options, ...requestOptions(model, options) });
   models.streamDeferred = (model, handle, options) =>
-    streamDeferred(model, handle, { ...options, fetch: providerFetch(model, options?.fetch) });
+    streamDeferred(model, handle, { ...options, ...requestOptions(model, options) });
   models.cancelDeferred = (model, handle, options) =>
     cancelDeferred(model, handle, { ...options, fetch: providerFetch(model, options?.fetch) });
   models.generateImages = (model, context, options) =>
@@ -574,9 +575,23 @@ function withNativeFetch(models: MutableModels): MutableModels {
   return models;
 }
 
+type PayloadHook = (payload: unknown, model: Model<any>) => unknown;
+
+function requestOptions(
+  model: AnyModel,
+  options?: { fetch?: typeof fetch; onPayload?: PayloadHook },
+): { fetch: typeof fetch; onPayload?: PayloadHook } {
+  const fetch = providerFetch(model, options?.fetch);
+  if (!acceptsSignaturePlaceholder(model)) return { fetch };
+  const onPayload = options?.onPayload;
+  return {
+    fetch,
+    onPayload: async (payload, model) =>
+      withFunctionCallSignatures((await onPayload?.(payload, model)) ?? payload),
+  };
+}
+
 function providerFetch(model: AnyModel, requestFetch?: typeof fetch): typeof fetch {
   // Google rejects custom fetch, so it must use WebView networking, including on Android.
-  return model.api === "google-generative-ai" || model.api === "google-vertex"
-    ? globalThis.fetch
-    : (requestFetch ?? nativeFetch);
+  return isGoogleApi(model) ? globalThis.fetch : (requestFetch ?? nativeFetch);
 }
