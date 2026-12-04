@@ -11,6 +11,8 @@ export function redactSecrets(text: string): string {
     .replace(/\b(AIza[A-Za-z0-9_-]{20,})\b/g, "[REDACTED_API_KEY]");
 }
 
+const SIGNATURE_KEYS = new Set(["thoughtSignature", "thinkingSignature", "textSignature"]);
+
 function redactDeep(value: unknown): unknown {
   if (typeof value === "string") return redactSecrets(value);
   if (Array.isArray(value)) return value.map(redactDeep);
@@ -18,7 +20,13 @@ function redactDeep(value: unknown): unknown {
     const record = value as Record<string, unknown>;
     // Image payloads are base64, never secrets; leave them byte-identical.
     if (record.type === "image" && typeof record.data === "string") return record;
-    return Object.fromEntries(Object.entries(record).map(([key, item]) => [key, redactDeep(item)]));
+    return Object.fromEntries(
+      Object.entries(record).map(([key, item]) => [
+        key,
+        // Opaque provider signatures are base64 and must round-trip byte-identical.
+        SIGNATURE_KEYS.has(key) ? item : redactDeep(item),
+      ]),
+    );
   }
   return value;
 }
