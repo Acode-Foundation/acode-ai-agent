@@ -147,6 +147,15 @@ export class WorkspaceExecutionEnv implements ExecutionEnv {
     return ok(undefined);
   }
 
+  /** Acode's file systems persist names themselves; only a non-folder fails. */
+  async flushDir(path: string, context: Context): Promise<Result<void, FileError>> {
+    const info = await this.fileInfo(path, context);
+    if (!info.ok) return err(info.error);
+    return info.value.kind === "directory"
+      ? ok(undefined)
+      : err(new FileError("not_directory", `${path} is not a folder`, path));
+  }
+
   openTextLineReader(path: string) {
     return unsupported<never>(path);
   }

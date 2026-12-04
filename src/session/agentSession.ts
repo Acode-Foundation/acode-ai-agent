@@ -28,16 +28,20 @@ import {
   type ToolRegistration,
   type UsageState,
 } from "@earendil-works/pi-durable";
+import { createFitImagesExtension } from "@earendil-works/pi-durable/images/fit";
 import { createAskTool } from "../ask/createAskTool";
 import {
   CODEMODE_TOOL_NAME,
   createCodemodeTool,
   withScriptCall,
 } from "../codemode/createCodemodeTool";
-import { QuestionGate } from "../ask/questionGate";
+import { ANSWER_KEY, encodeAnswer, QuestionGate, QuestionnaireAnswer } from "../ask/questionGate";
+import { ASK_TOOL_NAME } from "../ask/types";
+import { parseQuestions, validateQuestionnaire } from "../ask/validate";
 import { systemPromptSections } from "../context/contextBuilder";
 import { Signal } from "../core/events";
 import type { ExtensionRegistry } from "../core/extensionRegistry";
+import { browserImageProcessor } from "../platform/readImageProcessor";
 import { resourceSlashCommands, type SlashCommand } from "../core/slashCommands";
 import type {
   AgentSettings,
@@ -289,9 +293,17 @@ export class AgentSession {
         ? undefined
         : await this.#harness.conversation(this.#meta.conversationId as ConversationId, context);
     const conversation = stored ?? (await this.#harness.root(context));
-    // Work the previous app session left running waits for the user to resume it.
+    const harness = this.#harness;
+    // A reply wakes the parked `ask_user_question` call it answers.
+    this.questionGate.connect(async (taskId, result) => {
+      await harness.signal(taskId, QuestionnaireAnswer, ANSWER_KEY, encodeAnswer(result), context);
+    });
+    // Work the previous app session left running waits for the user to resume it. Calls parked on
+    // the user (a question) and the work waiting on them were not cut off, so they just continue.
     const inspection = await this.#harness.inspect(context);
-    const interrupted = inspection.tasks.find((task) => task.state.kind !== "blocked");
+    const interrupted = inspection.tasks.find(
+      (task) => !["blocked", "sleeping", "waiting"].includes(task.state.kind),
+    );
     if (interrupted) {
       this.#recovery = {
         kind: "interrupted",
@@ -581,7 +593,8 @@ export class AgentSession {
   /** Stop the run and withdraw queued prompts, returning them so the composer can restore them. */
   async abort(): Promise<RestoredPrompt[]> {
     const conversation = this.#conversation;
-    this.questionGate.cancel();
+    // Stopping ends the parked call, whose cancel takes its questions away; nothing is answered.
+    this.questionGate.clear();
     if (!conversation) return [];
     const inbox = this.#view?.value.docs["pi.inbox"] as unknown as InboxState | undefined;
     const restored = (inbox?.items ?? []).flatMap((item) =>
@@ -709,7 +722,8 @@ export class AgentSession {
   }
 
   async dispose(): Promise<void> {
-    this.questionGate.cancel();
+    // An open question stays parked in the chat and is shown again when it reopens.
+    this.questionGate.clear();
     this.#view?.dispose();
     this.#view = undefined;
     for (const child of this.#children.values()) child?.dispose();
@@ -903,6 +917,9 @@ export class AgentSession {
       }),
     );
     this.#registry.install(defineExtension({ name: "plugins", tools: declared(pluginTools) }));
+    // Fit every image a tool returns (plugin tools, a script's image(), web pages) to the current
+    // model's limits before it is stored, so one oversized image cannot fail every later request.
+    this.#registry.install(createFitImagesExtension(browserImageProcessor));
   }
 
   /**
@@ -1099,6 +1116,7 @@ export class AgentSession {
         pending.delete(part.id);
       }
     }
+    this.#showParkedQuestions(slots, calls);
     return slots.map((slot) => {
       const startedAt = this.#toolStarts.get(slot.callId) ?? Date.now();
       this.#toolStarts.set(slot.callId, startedAt);
@@ -1121,6 +1139,19 @@ export class AgentSession {
         startedAt,
       };
     });
+  }
+
+  /** A question still parked from before the chat was reopened goes back on screen. */
+  #showParkedQuestions(
+    slots: NonNullable<LiveState["tools"]>,
+    calls: Map<string, Record<string, unknown>>,
+  ): void {
+    if (this.questionGate.pending) return;
+    for (const slot of slots) {
+      if (slot.name !== ASK_TOOL_NAME || slot.status !== "sleeping" || !slot.taskId) continue;
+      const validation = validateQuestionnaire(parseQuestions(calls.get(slot.callId)?.questions));
+      if (validation.ok && this.questionGate.show(slot.taskId, validation.questions)) return;
+    }
   }
 
   /** Watch running subagents' conversations so their progress shows under the call. */

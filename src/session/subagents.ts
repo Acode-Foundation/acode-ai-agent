@@ -6,11 +6,15 @@ import {
   configure,
   defineTool,
   type EntryId,
+  SubmissionSettled,
   type ToolExecutionApi,
   type ToolRegistration,
 } from "@earendil-works/pi-durable";
 
 export const SUBAGENT_TOOL_NAME = "subagent";
+
+/** The key a subagent call sleeps on until its child's submission settles. */
+const SETTLED_KEY = "answered";
 
 /** Model turns a subagent gets before it is told to stop using tools and report. */
 export const SUBAGENT_STEP_BUDGET = 30;
@@ -118,6 +122,21 @@ export function createSubagentTool(tools: () => readonly ToolRegistration[]): To
     executionMode: "parallel",
     replay: "safe",
     execute: async (args, api, callContext) => {
+      // Woken by the child's answer: report it.
+      const settledState = await api.readSignal(SubmissionSettled, SETTLED_KEY, callContext);
+      if (settledState) {
+        if (settledState.kind !== "value") throw new Error("The subagent never reported back.");
+        const settled = settledState.value;
+        if (settled.status !== "done" || settled.type !== "input")
+          throw new Error(
+            `The subagent did not finish (${settled.status === "unanswered" ? settled.reason : settled.status}).`,
+          );
+        const text = await answerText(api, settled.answer, callContext);
+        return {
+          output: [{ type: "text", text: capAnswer(text) }],
+          details: (api.checkpoint ?? null) as SubagentDetails | null,
+        };
+      }
       const agent: SubagentProfile = args.agent ?? "explore";
       const profile: Profile = PROFILES[agent];
       const child = await api.commit(async (tx) => {
@@ -139,18 +158,18 @@ export function createSubagentTool(tools: () => readonly ToolRegistration[]): To
 
       const handle = await api.conversation(child, callContext);
       if (!handle) throw new Error("The subagent conversation is missing.");
-      const settled = await (
-        await handle.submit(
-          { type: "input", content: args.task, requestId: `subagent:${api.taskId}` },
-          callContext,
-        )
-      ).wait(callContext);
-      if (settled.status !== "done" || settled.type !== "input")
-        throw new Error(
-          `The subagent did not finish (${settled.status === "unanswered" ? settled.reason : settled.status}).`,
-        );
-      const text = await answerText(api, settled.answer, callContext);
-      return { output: [{ type: "text", text: capAnswer(text) }], details };
+      // The request ID makes a rerun find the same submission; it signals this call when it settles.
+      await handle.submit(
+        {
+          type: "input",
+          content: args.task,
+          requestId: `subagent:${api.taskId}`,
+          notify: { taskId: api.taskId, key: SETTLED_KEY },
+        },
+        callContext,
+      );
+      // Park until the child answers: the call holds no process while the child works.
+      return { kind: "sleep", checkpoint: details, signals: [SubmissionSettled.key(SETTLED_KEY)] };
     },
   });
 }

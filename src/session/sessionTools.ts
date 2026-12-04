@@ -395,7 +395,12 @@ function addUsage(total: Usage | undefined, usage: Usage): Usage {
     cacheRead: total.cacheRead + (usage.cacheRead ?? 0),
     cacheWrite: total.cacheWrite + (usage.cacheWrite ?? 0),
     totalTokens: total.totalTokens + (usage.totalTokens ?? 0),
-    cost: { ...total.cost, total: (total.cost?.total ?? 0) + (usage.cost?.total ?? 0) },
+    cost: {
+      ...total.cost,
+      total: (total.cost?.total ?? 0) + (usage.cost?.total ?? 0),
+      // Billed only when every part was billed.
+      totalFromProvider: Boolean(total.cost?.totalFromProvider && usage.cost?.totalFromProvider),
+    },
   };
 }
 

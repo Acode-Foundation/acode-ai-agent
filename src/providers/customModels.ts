@@ -30,7 +30,7 @@ const PROVIDER_DEFAULTS: Record<string, Pick<Model<any>, "api" | "baseUrl" | "co
   opencode: { api: "openai-completions", baseUrl: "https://opencode.ai/zen/v1" },
   "qwen-token-plan": {
     api: "openai-completions",
-    baseUrl: "https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1",
+    baseUrl: "https://token-plan.maas.qwencloudapi.com/compatible-mode/v1",
   },
   "ant-ling": { api: "openai-completions", baseUrl: "https://api.ant-ling.com/v1" },
   xiaomi: { api: "openai-completions", baseUrl: "https://api.xiaomimimo.com/v1" },
