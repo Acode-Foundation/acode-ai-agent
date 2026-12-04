@@ -290,6 +290,103 @@ test("offers to resume a run the previous app session left unfinished", async ()
   expect(done.recovery).toBeUndefined();
 });
 
+const cacheQuestion = {
+  questions: [
+    {
+      question: "Which cache?",
+      header: "Cache",
+      options: [
+        { label: "Memory (Recommended)", description: "Fast, process-local" },
+        { label: "Redis", description: "Shared across instances" },
+      ],
+    },
+  ],
+};
+const redis = [
+  { questionIndex: 0, question: "Which cache?", kind: "option" as const, answer: "Redis" },
+];
+
+/** The model loads the deferred question tool, then asks. */
+function asking() {
+  return [
+    fauxAssistantMessage([fauxToolCall("tool_search", { query: "ask_user_question" })], {
+      stopReason: "toolUse",
+    }),
+    fauxAssistantMessage([fauxToolCall("ask_user_question", cacheQuestion)], {
+      stopReason: "toolUse",
+    }),
+  ];
+}
+
+function toolResultText(snapshot: AgentSessionSnapshot): string {
+  const result = snapshot.messages.find(
+    (message) => message.role === "toolResult" && message.toolName === "ask_user_question",
+  );
+  return result && "content" in result ? JSON.stringify(result.content) : "";
+}
+
+test("a question parks the call until the user answers, then the run continues", async () => {
+  const env = environment();
+  const { session } = await env.open(env.newMeta("chat-ask"));
+  env.faux.setResponses([...asking(), fauxAssistantMessage("Redis it is.")]);
+
+  await session.prompt("set up caching");
+  await vi.waitFor(() => expect(session.questionGate.pending?.questions[0]?.header).toBe("Cache"));
+  session.questionGate.submit(redis);
+  const done = await settle(session, (snapshot) => idle(snapshot) && snapshot.messages.length >= 6);
+  expect(toolResultText(done)).toContain('\\"Which cache?\\"=\\"Redis\\"');
+  expect(session.questionGate.pending).toBeUndefined();
+});
+
+test("a skipped question tells the model the user declined", async () => {
+  const env = environment();
+  const { session } = await env.open(env.newMeta("chat-ask-skip"));
+  env.faux.setResponses([...asking(), fauxAssistantMessage("I'll pick for you.")]);
+
+  await session.prompt("set up caching");
+  await vi.waitFor(() => expect(session.questionGate.pending).toBeDefined());
+  session.questionGate.cancel();
+  const done = await settle(session, (snapshot) => idle(snapshot) && snapshot.messages.length >= 6);
+  expect(toolResultText(done)).toContain("User declined to answer questions");
+});
+
+test("stopping the run takes an open question off the screen", async () => {
+  const env = environment();
+  const { session } = await env.open(env.newMeta("chat-ask-stop"));
+  env.faux.setResponses([...asking()]);
+
+  await session.prompt("set up caching");
+  await vi.waitFor(() => expect(session.questionGate.pending).toBeDefined());
+  await session.abort();
+  await settle(session, (snapshot) => !snapshot.isRunning);
+  expect(session.questionGate.pending).toBeUndefined();
+});
+
+test("an open question survives closing the chat and is answered after it reopens", async () => {
+  const env = environment();
+  const meta = env.newMeta("chat-ask-reload");
+  await env.store.save(meta);
+  const first = await env.open(meta);
+  env.faux.setResponses([...asking()]);
+  await first.session.prompt("set up caching");
+  await vi.waitFor(() => expect(first.session.questionGate.pending).toBeDefined());
+  await first.session.dispose();
+
+  env.faux.setResponses([fauxAssistantMessage("Redis it is.")]);
+  const { session } = await env.open(env.store.get("chat-ask-reload")!);
+  // Waiting on the user is not an interruption: no Resume banner, the question is back.
+  expect(session.snapshot.recovery).toBeUndefined();
+  await vi.waitFor(() => expect(session.questionGate.pending?.questions[0]?.header).toBe("Cache"));
+  session.questionGate.submit(redis);
+  const done = await settle(
+    session,
+    (snapshot) =>
+      idle(snapshot) &&
+      snapshot.messages.some((message) => JSON.stringify(message).includes("Redis it is.")),
+  );
+  expect(toolResultText(done)).toContain('\\"Which cache?\\"=\\"Redis\\"');
+});
+
 test("tree navigation branches before a user message and can return to the old branch", async () => {
   const env = environment();
   const { session } = await env.open(env.newMeta("chat-tree"));

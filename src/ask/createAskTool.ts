@@ -1,5 +1,5 @@
 import { defineTool, type ToolRegistration } from "@earendil-works/pi-durable";
-import type { QuestionGate } from "./questionGate";
+import { ANSWER_KEY, decodeAnswer, QuestionnaireAnswer, type QuestionGate } from "./questionGate";
 import { buildQuestionnaireResponse, textResult } from "./response";
 import { ASK_TOOL_NAME, MAX_OPTIONS, MAX_QUESTIONS, MIN_OPTIONS } from "./types";
 import { parseQuestions, validateQuestionnaire } from "./validate";
@@ -34,8 +34,9 @@ export function createAskTool(gate: QuestionGate): ToolRegistration {
       ),
     }),
     executionMode: "sequential",
-    execute: async (params, _api, context) => {
-      const signal = context.abortSignal;
+    // Showing the questions is idempotent, so a call cut off before it parked shows them again.
+    replay: "safe",
+    execute: async (params, api, context) => {
       const parsed = parseQuestions((params as { questions?: unknown }).questions);
       const validation = validateQuestionnaire(parsed);
       if (!validation.ok)
@@ -44,11 +45,25 @@ export function createAskTool(gate: QuestionGate): ToolRegistration {
           cancelled: true,
           error: validation.error,
         });
-      const result = await gate.ask(validation.questions, signal);
-      if (result.error === "busy") {
-        return textResult("Error: a questionnaire is already waiting for the user.", result);
+      const reply = await api.readSignal(QuestionnaireAnswer, ANSWER_KEY, context);
+      if (reply) {
+        gate.dismiss(api.taskId);
+        return buildQuestionnaireResponse(
+          reply.kind === "value" ? decodeAnswer(reply.value) : { answers: [], cancelled: true },
+        );
       }
-      return buildQuestionnaireResponse(result);
+      if (!gate.show(api.taskId, validation.questions))
+        return textResult("Error: a questionnaire is already waiting for the user.", {
+          answers: [],
+          cancelled: true,
+          error: "busy",
+        });
+      // Park until the user replies: the call holds no process meanwhile, and survives a reload.
+      return { kind: "sleep", signals: [QuestionnaireAnswer.key(ANSWER_KEY)] };
+    },
+    // The call was stopped while waiting: take its questions off the screen.
+    cancel: async (_params, api) => {
+      gate.dismiss(api.taskId);
     },
   });
 }

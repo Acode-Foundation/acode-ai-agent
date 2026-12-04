@@ -1,3 +1,15 @@
+# Unreleased
+
+- Changed: Pi 1.8.0.
+- Changed: codemode runs on Pi's QuickJS (WASI) runtime in a Web Worker.
+- Added: `ask_user_question` waits for your answer across reloads and app restarts.
+- Changed: a subagent call parks until its child run settles.
+- Added: large images are scaled down or re-encoded to fit the model.
+- Added: codemode `models.generateImages()` accepts `aspectRatio` and `size`.
+- Added: codemode results flag tool calls whose output was truncated.
+- Added: image output tokens and provider-billed cost in session usage.
+- Fixed: Qwen Token Plan base URL.
+
 # 0.6.1
 
 - Fixed: a sponsored card Elo already served no longer disappears when the chat loses focus, the composer gets a draft, or a panel opens; it appears when the chat is visible again. A transient consent read before a card first appears now retries instead of dropping it; a card already on screen hides as soon as a consent re-check fails, and returns on the next focus or resume.
