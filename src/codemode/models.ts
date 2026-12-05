@@ -165,34 +165,6 @@ function modelByName(models: Models, type: "image" | "classifier", name: string)
   return matches.length === 1 ? matches[0] : undefined;
 }
 
-/** Sum spends into one, for the tool result. */
-export function addUsage(total: Usage | undefined, usage: Usage): Usage {
-  if (!total) return structuredClone(usage);
-  const imageOutput =
-    total.imageOutput === undefined && usage.imageOutput === undefined
-      ? undefined
-      : (total.imageOutput ?? 0) + (usage.imageOutput ?? 0);
-  return {
-    input: total.input + usage.input,
-    output: total.output + usage.output,
-    ...(imageOutput === undefined ? {} : { imageOutput }),
-    cacheRead: total.cacheRead + usage.cacheRead,
-    cacheWrite: total.cacheWrite + usage.cacheWrite,
-    totalTokens: total.totalTokens + usage.totalTokens,
-    cost: {
-      input: total.cost.input + usage.cost.input,
-      output: total.cost.output + usage.cost.output,
-      cacheRead: total.cost.cacheRead + usage.cost.cacheRead,
-      cacheWrite: total.cost.cacheWrite + usage.cost.cacheWrite,
-      total: total.cost.total + usage.cost.total,
-      // Billed only when every part was billed; one catalog estimate makes the sum an estimate.
-      ...(total.cost.totalFromProvider && usage.cost.totalFromProvider
-        ? { totalFromProvider: true }
-        : {}),
-    },
-  };
-}
-
 function checkClassifierContext(context: unknown): unknown {
   const fail = (problem: string) =>
     new Error(`models.classify() ${problem}. Expected context: ${CLASSIFIER_CONTEXT_SHAPE}.`);

@@ -3,7 +3,7 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { obj, str } from "@earendil-works/pi-schema";
 import { describe, expect, it, vi } from "vitest";
 import { createCodemodeTool } from "../src/codemode/createCodemodeTool";
-import { addUsage } from "../src/codemode/models";
+import { addUsage } from "../src/core/usage";
 import { MutationGate } from "../src/permissions/mutationGate";
 import type { AcodeWorkspace } from "../src/workspace/acodeWorkspace";
 import { formatOutput, truncateOutput } from "../src/codemode/output";

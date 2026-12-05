@@ -594,7 +594,7 @@ export class AgentSession {
   async abort(): Promise<RestoredPrompt[]> {
     const conversation = this.#conversation;
     // Stopping ends the parked call, whose cancel takes its questions away; nothing is answered.
-    this.questionGate.clear();
+    this.questionGate.withdraw();
     if (!conversation) return [];
     const inbox = this.#view?.value.docs["pi.inbox"] as unknown as InboxState | undefined;
     const restored = (inbox?.items ?? []).flatMap((item) =>

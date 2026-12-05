@@ -46,6 +46,11 @@ export class QuestionGate {
   readonly changes = new Signal<QuestionnairePrompt | undefined>();
   #pending?: { prompt: QuestionnairePrompt; taskId: TaskId };
   #deliver?: AnswerDelivery;
+  /**
+   * Calls already answered or stopped. Their task still reads as parked until Pi wakes it, so a
+   * view update in that window must not put their questions back on screen.
+   */
+  readonly #settled = new Set<TaskId>();
 
   get pending(): QuestionnairePrompt | undefined {
     return this.#pending?.prompt;
@@ -59,6 +64,7 @@ export class QuestionGate {
   /** Show `questions` for the call of task `taskId`. False while another call's questions are open. */
   show(taskId: TaskId, questions: QuestionData[]): boolean {
     if (this.#pending) return this.#pending.taskId === taskId;
+    if (this.#settled.has(taskId)) return false;
     this.#pending = { prompt: { id: `ask:${taskId}`, questions }, taskId };
     this.changes.emit(this.#pending.prompt);
     return true;
@@ -75,7 +81,14 @@ export class QuestionGate {
 
   /** Close the questions of task `taskId` without replying, when its call ended or was stopped. */
   dismiss(taskId: TaskId): void {
+    this.#settled.delete(taskId);
     if (this.#pending?.taskId === taskId) this.clear();
+  }
+
+  /** The run was stopped: close the questions and keep them closed while the call is cancelled. */
+  withdraw(): void {
+    if (this.#pending) this.#settled.add(this.#pending.taskId);
+    this.clear();
   }
 
   /** Close whatever is shown without replying; a still-parked call shows it again later. */
@@ -87,6 +100,7 @@ export class QuestionGate {
 
   dispose(): void {
     this.clear();
+    this.#settled.clear();
     this.changes.clear();
   }
 
@@ -94,9 +108,12 @@ export class QuestionGate {
     const pending = this.#pending;
     if (!pending) return;
     this.#pending = undefined;
+    this.#settled.add(pending.taskId);
     this.changes.emit(undefined);
-    void this.#deliver?.(pending.taskId, result).catch((error: unknown) =>
-      console.warn("Question reply", error),
-    );
+    void this.#deliver?.(pending.taskId, result).catch((error: unknown) => {
+      // The reply never reached the call, so it may ask again.
+      this.#settled.delete(pending.taskId);
+      console.warn("Question reply", error);
+    });
   }
 }
