@@ -357,8 +357,15 @@ test("stopping the run takes an open question off the screen", async () => {
 
   await session.prompt("set up caching");
   await vi.waitFor(() => expect(session.questionGate.pending).toBeDefined());
+  // The parked call still reads as sleeping until its cancel runs; the questions must stay closed.
+  let reshown = false;
+  const stop = session.questionGate.changes.subscribe((prompt) => {
+    if (prompt) reshown = true;
+  });
   await session.abort();
   await settle(session, (snapshot) => !snapshot.isRunning);
+  stop();
+  expect(reshown).toBe(false);
   expect(session.questionGate.pending).toBeUndefined();
 });
 

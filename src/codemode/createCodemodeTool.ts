@@ -21,7 +21,8 @@ import {
   type OutputBlock,
 } from "./output";
 import { offersAllTools } from "../tools/toolSearch";
-import { addUsage, createModelGlobals, isImageBlock } from "./models";
+import { addUsage } from "../core/usage";
+import { createModelGlobals, isImageBlock } from "./models";
 import { loadCodemodeRuntime } from "./runtime";
 import { CodemodeSandbox, type CodemodeResult, type CodemodeRuntime } from "./sandbox";
 
