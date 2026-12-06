@@ -115,36 +115,22 @@ export const browserImageProcessor: ImageProcessor = {
       for (let attempt = 0; attempt <= MAX_SHRINKS; attempt += 1, scale *= 0.75) {
         const width = Math.max(1, Math.round(fromWidth * scale));
         const height = Math.max(1, Math.round(fromHeight * scale));
-        const canvas = document.createElement("canvas");
-        canvas.width = width;
-        canvas.height = height;
-        const context = canvas.getContext("2d");
-        if (!context) return undefined;
-        context.drawImage(decoded.source, 0, 0, width, height);
-        const candidates =
-          mimeType === "image/jpeg"
-            ? JPEG_QUALITIES.map((quality) => canvas.toDataURL("image/jpeg", quality))
-            : [
-                canvas.toDataURL("image/png"),
-                ...JPEG_QUALITIES.map((quality) => canvas.toDataURL("image/jpeg", quality)),
-              ];
-        for (const dataUrl of candidates) {
-          const encoded = parseDataUrl(dataUrl);
-          if (encoded.data.length > limits.maxBytes) continue;
-          return {
-            data: encoded.data,
-            mimeType: encoded.mimeType,
-            ...(width !== fromWidth || height !== fromHeight
-              ? {
-                  resized: {
-                    from: { width: fromWidth, height: fromHeight },
-                    to: { width, height },
-                  },
-                }
-              : {}),
-            ...(encoded.mimeType !== mimeType ? { convertedFrom: mimeType } : {}),
-          };
-        }
+        // A canvas too large for the WebView fails to allocate: try the next, smaller size.
+        const encoded = fitCanvas(decoded.source, mimeType, width, height, limits.maxBytes);
+        if (!encoded) continue;
+        return {
+          data: encoded.data,
+          mimeType: encoded.mimeType,
+          ...(width !== fromWidth || height !== fromHeight
+            ? {
+                resized: {
+                  from: { width: fromWidth, height: fromHeight },
+                  to: { width, height },
+                },
+              }
+            : {}),
+          ...(encoded.mimeType !== mimeType ? { convertedFrom: mimeType } : {}),
+        };
       }
       return undefined;
     } catch {
@@ -154,6 +140,49 @@ export const browserImageProcessor: ImageProcessor = {
     }
   },
 };
+
+/**
+ * Draw `source` at `width`x`height` and encode it, stopping at the first encoding whose base64
+ * fits `maxBytes`: PNG first for non-JPEG sources, then JPEG at falling qualities. JPEG has no
+ * alpha, so transparent areas are put on white before the JPEG encodes. `undefined` when nothing
+ * fits or the canvas cannot be made at this size.
+ */
+function fitCanvas(
+  source: CanvasImageSource,
+  mimeType: string,
+  width: number,
+  height: number,
+  maxBytes: number,
+): { data: string; mimeType: string } | undefined {
+  const canvas = document.createElement("canvas");
+  canvas.width = width;
+  canvas.height = height;
+  const context = canvas.getContext("2d");
+  if (!context) return undefined;
+  context.drawImage(source, 0, 0, width, height);
+  const encode = (type: string, quality?: number) => {
+    try {
+      const encoded = parseDataUrl(canvas.toDataURL(type, quality));
+      return encoded.data.length <= maxBytes ? encoded : undefined;
+    } catch {
+      // "data:," when the canvas could not be allocated.
+      return undefined;
+    }
+  };
+  if (mimeType !== "image/jpeg") {
+    const png = encode("image/png");
+    if (png) return png;
+    context.globalCompositeOperation = "destination-over";
+    context.fillStyle = "#fff";
+    context.fillRect(0, 0, width, height);
+    context.globalCompositeOperation = "source-over";
+  }
+  for (const quality of JPEG_QUALITIES) {
+    const jpeg = encode("image/jpeg", quality);
+    if (jpeg) return jpeg;
+  }
+  return undefined;
+}
 
 function base64Size(byteLength: number): number {
   return Math.ceil(byteLength / 3) * 4;

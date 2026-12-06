@@ -10,11 +10,13 @@ import {
   type EntryRecord,
   type Page,
   type Storage,
+  type TaskQuery,
   type ToolExecutionResult,
   type ToolRegistration,
   type UsageState,
 } from "@earendil-works/pi-durable";
 import type { TranscriptMessage } from "../core/types";
+import { addUsage } from "../core/usage";
 import type { ChatMeta, ChatStore } from "./chatStore";
 import { stoppedPrompts, transcriptFromEntries } from "./history";
 import { messagePlainText } from "./sessionText";
@@ -32,10 +34,17 @@ const SUMMARY_CHARS = 400;
 /** Text kept per item when reading one turn, unless `maxChars` asks for more. */
 const DEFAULT_ITEM_CHARS = 4_000;
 const MAX_ITEM_CHARS = 50_000;
-/** Task states that mean work is still live in the chat. */
-const LIVE_TASKS = ["pending", "running", "waiting"] as const;
+type TaskStatus = NonNullable<TaskQuery["status"]>;
+/** Task states that mean work is running, or was cut off when the app closed. */
+const ACTIVE_TASKS: readonly TaskStatus[] = ["pending", "running"];
+/**
+ * Work parked on something else: a call sleeping until a signal, such as a question waiting for the
+ * user, or a task waiting on such a call. It was not cut off and continues when the chat reopens, as
+ * the session's own recovery check also treats it.
+ */
+const PARKED_TASKS: readonly TaskStatus[] = ["sleeping", "waiting"];
 
-type ChatStatus = "running" | "interrupted" | "idle";
+type ChatStatus = "running" | "interrupted" | "waiting" | "idle";
 
 type Totals = {
   input: number;
@@ -128,7 +137,7 @@ export function createSessionTools(store: ChatStore, currentId: string): ToolReg
   const readSession = defineTool({
     name: READ_SESSION_TOOL_NAME,
     description:
-      "Read a chat as JSON. Without `turn`: its status (running, interrupted, idle), branch and subagent counts, " +
+      "Read a chat as JSON. Without `turn`: its status (running, interrupted, waiting on the user, idle), branch and subagent counts, " +
       "usage totals by model and tool, and its turns: prompt and reply cut short, models, tools used, status, " +
       "usage; page with offset=nextOffset. With `turn`: that turn in full, in order: the prompt, each reply, and " +
       "each tool call with its arguments and result, each item cut at maxChars. Omit id for this chat.",
@@ -236,12 +245,20 @@ async function readChat(storage: Storage, meta: ChatMeta, open: boolean, context
       for (const [key, item] of Object.entries(state?.[bucket] ?? {}))
         usage[bucket][key] = addUsage(usage[bucket][key], item as Usage);
   }
-  const live = await Promise.all(
-    LIVE_TASKS.map((status) => storage.scanTasks({ status }, 1, undefined, context)),
-  );
-  // Live work in a closed chat waits for the user to resume it.
-  const busy = live.some((page) => page.items.length > 0);
-  const status: ChatStatus = busy ? (open ? "running" : "interrupted") : "idle";
+  const any = async (statuses: readonly TaskStatus[]) =>
+    (
+      await Promise.all(
+        statuses.map((status) => storage.scanTasks({ status }, 1, undefined, context)),
+      )
+    ).some((page) => page.items.length > 0);
+  // Active work in a closed chat was cut off and waits for the user to resume it.
+  const status: ChatStatus = (await any(ACTIVE_TASKS))
+    ? open
+      ? "running"
+      : "interrupted"
+    : (await any(PARKED_TASKS))
+      ? "waiting"
+      : "idle";
   return {
     turns,
     usage,
@@ -384,24 +401,6 @@ async function scanAll<T>(
     cursor = page.next;
   } while (cursor);
   return items;
-}
-
-function addUsage(total: Usage | undefined, usage: Usage): Usage {
-  if (!total) return usage;
-  return {
-    ...total,
-    input: total.input + (usage.input ?? 0),
-    output: total.output + (usage.output ?? 0),
-    cacheRead: total.cacheRead + (usage.cacheRead ?? 0),
-    cacheWrite: total.cacheWrite + (usage.cacheWrite ?? 0),
-    totalTokens: total.totalTokens + (usage.totalTokens ?? 0),
-    cost: {
-      ...total.cost,
-      total: (total.cost?.total ?? 0) + (usage.cost?.total ?? 0),
-      // Billed only when every part was billed.
-      totalFromProvider: Boolean(total.cost?.totalFromProvider && usage.cost?.totalFromProvider),
-    },
-  };
 }
 
 function totals(usage: Usage | undefined): Totals {

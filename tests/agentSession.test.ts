@@ -1,4 +1,6 @@
 import "fake-indexeddb/auto";
+import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import { Harness } from "@earendil-works/pi-durable";
 import { createModels, getCurrentTools } from "@earendil-works/pi-ai";
 import {
   fauxAssistantMessage,
@@ -357,9 +359,54 @@ test("stopping the run takes an open question off the screen", async () => {
 
   await session.prompt("set up caching");
   await vi.waitFor(() => expect(session.questionGate.pending).toBeDefined());
+  // The parked call still reads as sleeping until its cancel runs; the questions must stay closed.
+  let reshown = false;
+  const stop = session.questionGate.changes.subscribe((prompt) => {
+    if (prompt) reshown = true;
+  });
   await session.abort();
   await settle(session, (snapshot) => !snapshot.isRunning);
+  stop();
+  expect(reshown).toBe(false);
   expect(session.questionGate.pending).toBeUndefined();
+});
+
+test("a stop that fails brings the open question back", async () => {
+  const env = environment();
+  let harness: Awaited<ReturnType<typeof Harness.open>> | undefined;
+  const open = Harness.open.bind(Harness);
+  const spy = vi.spyOn(Harness, "open").mockImplementation(async (...args) => {
+    harness = await open(...args);
+    return harness;
+  });
+  const { session } = await env.open(env.newMeta("chat-ask-stop-fails"));
+  spy.mockRestore();
+  env.faux.setResponses([...asking()]);
+
+  await session.prompt("set up caching");
+  await vi.waitFor(() => expect(session.questionGate.pending).toBeDefined());
+  const conversation = await harness!.root(BACKGROUND_CONTEXT);
+  const abort = vi
+    .spyOn(Object.getPrototypeOf(conversation), "abort")
+    .mockRejectedValueOnce(new Error("storage is gone"));
+  await session.abort();
+  abort.mockRestore();
+  // The call is still parked, so its questions come back to be answered.
+  await vi.waitFor(() => expect(session.questionGate.pending).toBeDefined());
+  expect(session.snapshot.error).toBe("storage is gone");
+});
+
+test("a chat parked on a question reads as waiting, not interrupted", async () => {
+  const env = environment();
+  const { session } = await env.open(env.newMeta("chat-ask-status"));
+  env.faux.setResponses([...asking()]);
+
+  await session.prompt("set up caching");
+  await vi.waitFor(() => expect(session.questionGate.pending).toBeDefined());
+  // Read from another chat, as a closed chat: parked work was not cut off.
+  const [, read] = createSessionTools(env.store, "chat-other");
+  const status = JSON.parse((await runTool(read!, { id: "chat-ask-status" })).content[0]!.text!);
+  expect(status.status).toBe("waiting");
 });
 
 test("an open question survives closing the chat and is answered after it reopens", async () => {

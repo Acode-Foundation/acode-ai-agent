@@ -3,7 +3,7 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { obj, str } from "@earendil-works/pi-schema";
 import { describe, expect, it, vi } from "vitest";
 import { createCodemodeTool } from "../src/codemode/createCodemodeTool";
-import { addUsage } from "../src/codemode/models";
+import { addUsage } from "../src/core/usage";
 import { MutationGate } from "../src/permissions/mutationGate";
 import type { AcodeWorkspace } from "../src/workspace/acodeWorkspace";
 import { formatOutput, truncateOutput } from "../src/codemode/output";
@@ -600,6 +600,16 @@ describe("codemode models", () => {
       totalFromProvider: true,
     });
     expect(addUsage(billed(0.01), usage(0.02)).cost.totalFromProvider).toBeUndefined();
+  });
+
+  it("sums the token breakdowns some providers report", () => {
+    const sum = addUsage(
+      { ...usage(0.01), reasoning: 4, cacheWrite1h: 2 },
+      { ...usage(0.02), reasoning: 1, imageOutput: 3 },
+    );
+    expect(sum).toMatchObject({ reasoning: 5, imageOutput: 3, cacheWrite1h: 2 });
+    expect(sum.cost).toMatchObject({ input: 0.03, total: 0.03 });
+    expect(addUsage(usage(0.01), usage(0.02))).not.toHaveProperty("reasoning");
   });
 
   it("notes images the script neither showed nor saved", async () => {
