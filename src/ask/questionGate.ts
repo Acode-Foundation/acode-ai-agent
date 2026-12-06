@@ -85,10 +85,16 @@ export class QuestionGate {
     if (this.#pending?.taskId === taskId) this.clear();
   }
 
-  /** The run was stopped: close the questions and keep them closed while the call is cancelled. */
-  withdraw(): void {
-    if (this.#pending) this.#settled.add(this.#pending.taskId);
+  /**
+   * The run was stopped: close the questions and keep them closed while the call is cancelled.
+   * Returns the task whose questions were withdrawn, so a stop that fails can `dismiss` it and let
+   * the still-parked call show them again.
+   */
+  withdraw(): TaskId | undefined {
+    const taskId = this.#pending?.taskId;
+    if (taskId) this.#settled.add(taskId);
     this.clear();
+    return taskId;
   }
 
   /** Close whatever is shown without replying; a still-parked call shows it again later. */

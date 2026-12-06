@@ -48,6 +48,21 @@ test("the gate shows one call's questions and sends the reply to that call", asy
   expect(replies).toHaveLength(1);
 });
 
+test("withdrawn questions stay closed until their call is dismissed", () => {
+  const gate = new QuestionGate();
+  expect(gate.withdraw()).toBeUndefined();
+  gate.show("t1" as TaskId, questions);
+  expect(gate.withdraw()).toBe("t1");
+  expect(gate.pending).toBeUndefined();
+  // The call still reads as parked until its cancel runs: a view update must not reopen it.
+  expect(gate.show("t1" as TaskId, questions)).toBe(false);
+  expect(gate.show("t2" as TaskId, questions)).toBe(true);
+  gate.clear();
+  // A stop that failed dismisses it, so the still-parked call can show its questions again.
+  gate.dismiss("t1" as TaskId);
+  expect(gate.show("t1" as TaskId, questions)).toBe(true);
+});
+
 test("ask_user_question rejects invalid questionnaires without opening the UI", async () => {
   const gate = new QuestionGate();
   const tool = legacyTool(createAskTool(gate));

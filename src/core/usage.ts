@@ -6,17 +6,20 @@ import type { Usage } from "@earendil-works/pi-ai";
  */
 export function addUsage(total: Usage | undefined, usage: Usage): Usage {
   if (!total) return structuredClone(usage);
-  const imageOutput =
-    total.imageOutput === undefined && usage.imageOutput === undefined
-      ? undefined
-      : (total.imageOutput ?? 0) + (usage.imageOutput ?? 0);
   const sum = (a: number | undefined, b: number | undefined) => (a ?? 0) + (b ?? 0);
+  // Breakdowns only some providers report: kept when either side has one, absent otherwise.
+  const optional = (key: "cacheWrite1h" | "reasoning" | "imageOutput") =>
+    total[key] === undefined && usage[key] === undefined
+      ? {}
+      : { [key]: sum(total[key], usage[key]) };
   return {
     input: sum(total.input, usage.input),
     output: sum(total.output, usage.output),
-    ...(imageOutput === undefined ? {} : { imageOutput }),
+    ...optional("reasoning"),
+    ...optional("imageOutput"),
     cacheRead: sum(total.cacheRead, usage.cacheRead),
     cacheWrite: sum(total.cacheWrite, usage.cacheWrite),
+    ...optional("cacheWrite1h"),
     totalTokens: sum(total.totalTokens, usage.totalTokens),
     cost: {
       input: sum(total.cost?.input, usage.cost?.input),

@@ -10,6 +10,7 @@ import {
   type EntryRecord,
   type Page,
   type Storage,
+  type TaskQuery,
   type ToolExecutionResult,
   type ToolRegistration,
   type UsageState,
@@ -33,13 +34,15 @@ const SUMMARY_CHARS = 400;
 /** Text kept per item when reading one turn, unless `maxChars` asks for more. */
 const DEFAULT_ITEM_CHARS = 4_000;
 const MAX_ITEM_CHARS = 50_000;
+type TaskStatus = NonNullable<TaskQuery["status"]>;
 /** Task states that mean work is running, or was cut off when the app closed. */
-const ACTIVE_TASKS = ["pending", "running"] as const;
+const ACTIVE_TASKS: readonly TaskStatus[] = ["pending", "running"];
 /**
- * Work parked on something else, such as a question waiting for the user. It was not cut off and
- * continues when the chat reopens, as the session's own recovery check also treats it.
+ * Work parked on something else: a call sleeping until a signal, such as a question waiting for the
+ * user, or a task waiting on such a call. It was not cut off and continues when the chat reopens, as
+ * the session's own recovery check also treats it.
  */
-const PARKED_TASKS = ["waiting"] as const;
+const PARKED_TASKS: readonly TaskStatus[] = ["sleeping", "waiting"];
 
 type ChatStatus = "running" | "interrupted" | "waiting" | "idle";
 
@@ -242,9 +245,7 @@ async function readChat(storage: Storage, meta: ChatMeta, open: boolean, context
       for (const [key, item] of Object.entries(state?.[bucket] ?? {}))
         usage[bucket][key] = addUsage(usage[bucket][key], item as Usage);
   }
-  const any = async (
-    statuses: readonly (typeof ACTIVE_TASKS)[number][] | readonly (typeof PARKED_TASKS)[number][],
-  ) =>
+  const any = async (statuses: readonly TaskStatus[]) =>
     (
       await Promise.all(
         statuses.map((status) => storage.scanTasks({ status }, 1, undefined, context)),
