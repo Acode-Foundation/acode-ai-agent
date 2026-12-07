@@ -123,18 +123,24 @@ export function createModelGlobals(models: Models, hooks: ModelCallHooks): Codem
         checkClassifierContext,
         (model, context) => models.classify(model, context, { signal }),
       ),
-    "models.generateImages": (args, { signal }) =>
-      runModelCall(
+    "models.generateImages": (args, { signal }) => {
+      const { aspectRatio, size } = checkImagesOptions(args[2]);
+      return runModelCall(
         "models.generateImages",
         "image",
         args,
         checkImagesContext,
         async (model, context) => {
-          const result = await models.generateImages(model, context, { signal });
+          const result = await models.generateImages(model, context, {
+            signal,
+            aspectRatio,
+            size,
+          });
           hooks.addImages(result.output.filter((block) => block.type === "image").length);
           return result;
         },
-      ),
+      );
+    },
   };
   return Object.entries(implementations).map(([name, execute]) => ({
     name,
@@ -157,25 +163,6 @@ function modelByName(models: Models, type: "image" | "classifier", name: string)
   }
   const matches = models.getModelsOfType(type).filter((model) => model.id === name);
   return matches.length === 1 ? matches[0] : undefined;
-}
-
-/** Sum spends into one, for the tool result. */
-export function addUsage(total: Usage | undefined, usage: Usage): Usage {
-  if (!total) return structuredClone(usage);
-  return {
-    input: total.input + usage.input,
-    output: total.output + usage.output,
-    cacheRead: total.cacheRead + usage.cacheRead,
-    cacheWrite: total.cacheWrite + usage.cacheWrite,
-    totalTokens: total.totalTokens + usage.totalTokens,
-    cost: {
-      input: total.cost.input + usage.cost.input,
-      output: total.cost.output + usage.cost.output,
-      cacheRead: total.cost.cacheRead + usage.cost.cacheRead,
-      cacheWrite: total.cost.cacheWrite + usage.cost.cacheWrite,
-      total: total.cost.total + usage.cost.total,
-    },
-  };
 }
 
 function checkClassifierContext(context: unknown): unknown {
@@ -246,6 +233,23 @@ function checkImagesContext(context: unknown): unknown {
     throw fail(`context.input[${index}] must be a text or image block, got ${describe(block)}`);
   });
   return context;
+}
+
+/** `models.generateImages()`'s optional third argument: `{ aspectRatio?, size? }`, passed through as given. */
+function checkImagesOptions(options: unknown): { aspectRatio?: string; size?: string } {
+  if (options === undefined || options === null) return {};
+  const fail = (problem: string) =>
+    new Error(
+      `models.generateImages() ${problem}. Expected options: { aspectRatio?: "16:9", size?: "2K" }.`,
+    );
+  if (!isRecord(options))
+    throw fail(`expects an options object as its third argument, got ${describe(options)}`);
+  const { aspectRatio, size } = options;
+  if (aspectRatio !== undefined && typeof aspectRatio !== "string")
+    throw fail(`options.aspectRatio must be a string, got ${describe(aspectRatio)}`);
+  if (size !== undefined && typeof size !== "string")
+    throw fail(`options.size must be a string, got ${describe(size)}`);
+  return { aspectRatio, size };
 }
 
 /** Catalog entry for scripts, without `headers`, which can carry credentials. */

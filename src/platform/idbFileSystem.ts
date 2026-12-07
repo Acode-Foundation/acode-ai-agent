@@ -190,6 +190,19 @@ export class IdbFileSystem implements FileSystem {
     return ok(undefined);
   }
 
+  flushDir(path: string, _context: Context) {
+    // Names change in the same committed transaction as the content, so there is nothing to flush.
+    return this.#result(path, () =>
+      this.#run([NODES], "readonly", async (tx) => {
+        const target = normalize(path);
+        const node = await this.#node(tx, target);
+        if (!node) throw new FileError("not_found", `No such folder: ${target}`, target);
+        if (node.kind !== "directory")
+          throw new FileError("not_directory", `${target} is not a folder`, target);
+      }),
+    );
+  }
+
   renameFile(source: string, destination: string, _context: Context) {
     return this.#result(source, () =>
       this.#run([NODES, CHUNKS], "readwrite", async (tx) => {

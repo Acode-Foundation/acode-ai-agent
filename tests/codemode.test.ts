@@ -3,6 +3,7 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { obj, str } from "@earendil-works/pi-schema";
 import { describe, expect, it, vi } from "vitest";
 import { createCodemodeTool } from "../src/codemode/createCodemodeTool";
+import { addUsage } from "../src/core/usage";
 import { MutationGate } from "../src/permissions/mutationGate";
 import type { AcodeWorkspace } from "../src/workspace/acodeWorkspace";
 import { formatOutput, truncateOutput } from "../src/codemode/output";
@@ -55,6 +56,21 @@ describe("CodemodeSandbox", () => {
     expect(result.error.kind).toBe("script");
     expect(result.error.stack).toContain("codemode.js:2");
     expect(result.output).toEqual([{ type: "text", text: "before" }]);
+  });
+
+  it("turns runaway recursion into a RangeError the script can catch", async () => {
+    const sandbox = new CodemodeSandbox({ runtime: inProcessRuntime() });
+    const result = await sandbox.execute(
+      "let depth = 0;\nfunction f(n) { depth = n; return f(n + 1); }\n" +
+        "try { f(0); } catch (error) { return [error.name, depth]; }",
+    );
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    const [name, depth] = result.value as [string, number];
+    expect(name).toBe("RangeError");
+    // The worker's guard, not pi's Node-sized default, decides how deep a script may go.
+    expect(depth).toBeGreaterThan(300);
+    expect(depth).toBeLessThan(1500);
   });
 
   it("fails a script that waits on nothing", async () => {
@@ -313,6 +329,27 @@ describe("codemode tool", () => {
     });
   });
 
+  it("warns when a nested call's output was truncated", async () => {
+    const long = defineTool({
+      name: "read",
+      description: "read",
+      parameters: obj({ path: str() }),
+      execute: async () => ({
+        output: [{ type: "text", text: "line 1" }],
+        diagnostics: [
+          { severity: "info", code: "truncated", message: "Showing lines 1-1 of 900." },
+          { severity: "info", code: "full_output", message: "Full output: /tmp/read.txt" },
+        ],
+      }),
+    });
+    const { run } = codemodeHarness({ tools: [long] });
+    const { result, text } = await run('return await tools.read({ path: "big.txt" });');
+    expect(result.isError).toBeUndefined();
+    expect(text).toContain("Output:\nline 1");
+    expect(text).toContain("the script read truncated output");
+    expect(text).toContain("- tools.read: Showing lines 1-1 of 900.\nFull output: /tmp/read.txt");
+  });
+
   it("keeps store values in the conversation document", async () => {
     const { run, doc } = codemodeHarness({ tools: [], store: { seen: 1 } });
     const { text } = await run(`store("seen", load("seen") + 1); return load("seen");`);
@@ -524,6 +561,55 @@ describe("codemode models", () => {
         },
       ],
     });
+  });
+
+  it("passes aspect ratio and size to image models and checks them", async () => {
+    let seen: Record<string, unknown> | undefined;
+    const { models } = fakeModels({
+      generateImages: async (
+        _model: unknown,
+        _context: unknown,
+        options: Record<string, unknown>,
+      ) => {
+        seen = options;
+        return { output: [], stopReason: "stop" };
+      },
+    });
+    await run(
+      models,
+      `await models.generateImages("openrouter/google/gemini-2.5-flash-image",
+        { input: [{ type: "text", text: "a fox" }] }, { aspectRatio: "16:9", size: "2K" });`,
+    );
+    expect(seen).toMatchObject({ aspectRatio: "16:9", size: "2K" });
+    expect(seen?.signal).toBeInstanceOf(AbortSignal);
+    const { text } = await run(
+      models,
+      `await models.generateImages("openrouter/google/gemini-2.5-flash-image",
+        { input: [{ type: "text", text: "a fox" }] }, { size: 2048 });`,
+    );
+    expect(text).toContain("options.size must be a string, got a number");
+  });
+
+  it("marks a sum as billed only when every part was billed", () => {
+    const billed = (total: number) => ({
+      ...usage(total),
+      cost: { ...usage(total).cost, totalFromProvider: true },
+    });
+    expect(addUsage(billed(0.01), billed(0.02)).cost).toMatchObject({
+      total: 0.03,
+      totalFromProvider: true,
+    });
+    expect(addUsage(billed(0.01), usage(0.02)).cost.totalFromProvider).toBeUndefined();
+  });
+
+  it("sums the token breakdowns some providers report", () => {
+    const sum = addUsage(
+      { ...usage(0.01), reasoning: 4, cacheWrite1h: 2 },
+      { ...usage(0.02), reasoning: 1, imageOutput: 3 },
+    );
+    expect(sum).toMatchObject({ reasoning: 5, imageOutput: 3, cacheWrite1h: 2 });
+    expect(sum.cost).toMatchObject({ input: 0.03, total: 0.03 });
+    expect(addUsage(usage(0.01), usage(0.02))).not.toHaveProperty("reasoning");
   });
 
   it("notes images the script neither showed nor saved", async () => {

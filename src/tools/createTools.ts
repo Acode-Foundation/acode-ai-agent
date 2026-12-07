@@ -4,6 +4,7 @@ import {
   defineTool,
   type ToolExecutionApi,
   type ToolExecutionResult,
+  type ToolPark,
   type ToolRegistration,
 } from "@earendil-works/pi-durable";
 import {
@@ -11,6 +12,7 @@ import {
   createEditTool,
   createReadTool,
   createWriteTool,
+  type ReadToolDetails,
 } from "@earendil-works/pi-durable/tools";
 import { FileError } from "@earendil-works/pi-durable/env";
 import { browserReadImageProcessor, type ReadImageProcessor } from "../platform/readImageProcessor";
@@ -29,6 +31,8 @@ import type { WorkspaceExecutionEnv } from "./workspaceEnv";
 
 /** Applied when the model gives `bash` no timeout. */
 export const DEFAULT_BASH_TIMEOUT_SECONDS = 120;
+
+type ToolParameters<T> = T extends ToolRegistration<infer P, infer _D, infer _C> ? P : never;
 
 type ToolDetails = {
   path?: string;
@@ -60,7 +64,7 @@ export function createWorkspaceTools(
   const executionMode = workspace.info.remote ? "sequential" : "parallel";
 
   const piRead = createReadTool();
-  const read = defineTool({
+  const read = defineTool<ToolParameters<typeof piRead>, ReadToolDetails | ToolDetails>({
     ...piRead,
     description:
       `${piRead.description} Images (jpg, png, gif, webp, bmp) are returned as attachments the model can see. ` +
@@ -523,10 +527,12 @@ export function createWorkspaceTools(
 
 /** Say when a write landed in an open editor buffer, which Acode does not auto-save. */
 function noteBufferTarget<T extends JsonValue>(
-  output: ToolExecutionResult<T>,
+  output: ToolExecutionResult<T> | ToolPark,
   api: ToolExecutionApi,
   path: string,
-): ToolExecutionResult<T> {
+): ToolExecutionResult<T> | ToolPark {
+  // Pi's write and edit tools never park; a park is passed through untouched.
+  if (output.kind) return output;
   const env = api.env as WorkspaceExecutionEnv | undefined;
   if (env?.takeWriteTarget(path) !== "buffer") return output;
   const note = "The file is open in the editor, so the change is in its unsaved buffer.";

@@ -11,7 +11,7 @@ npm test
 npm run build
 ```
 
-`npm run build` typechecks, bundles for Chrome 90 WebView, rejects Node imports, enforces a 2.7 MB limit on `dist/main.js`, and writes `plugin.zip`.
+`npm run build` typechecks, bundles for Chrome 90 WebView, rejects Node imports, enforces a 2.95 MB limit on `dist/main.js`, and writes `plugin.zip`.
 
 `npm run dev` serves on port 3000 and rebuilds on change for plugin reload.
 

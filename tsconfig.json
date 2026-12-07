@@ -16,9 +16,7 @@
     "types": ["acode-plugin-types"],
     "lib": ["ES2022", "DOM", "DOM.Iterable"],
     "paths": {
-      "pi-codemode-internal/prelude": [
-        "./node_modules/@earendil-works/pi-codemode/dist/runtime/prelude-source"
-      ]
+      "pi-codemode-internal/*": ["./node_modules/@earendil-works/pi-codemode/dist/runtime/*"]
     }
   },
   "include": ["src/**/*"],

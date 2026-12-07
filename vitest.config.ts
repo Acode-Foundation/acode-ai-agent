@@ -8,15 +8,15 @@ export default defineConfig({
     ELO_IOS_AD_UNIT_ID: '""',
   },
   resolve: {
-    alias: {
-      // Mirrors the tsconfig path: the package's exports map does not expose the prelude.
-      "pi-codemode-internal/prelude": fileURLToPath(
-        new URL(
-          "./node_modules/@earendil-works/pi-codemode/dist/runtime/prelude-source.js",
-          import.meta.url,
+    // Mirrors the tsconfig paths: the package's exports map does not expose its VM runtime.
+    alias: [
+      {
+        find: /^pi-codemode-internal\/(.*)$/,
+        replacement: fileURLToPath(
+          new URL("./node_modules/@earendil-works/pi-codemode/dist/runtime/$1.js", import.meta.url),
         ),
-      ),
-    },
+      },
+    ],
   },
   test: {
     // Elo's browser ESM uses extensionless relative imports, resolved by esbuild in production.

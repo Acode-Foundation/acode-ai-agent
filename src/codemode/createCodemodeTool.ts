@@ -21,7 +21,8 @@ import {
   type OutputBlock,
 } from "./output";
 import { offersAllTools } from "../tools/toolSearch";
-import { addUsage, createModelGlobals, isImageBlock } from "./models";
+import { addUsage } from "../core/usage";
+import { createModelGlobals, isImageBlock } from "./models";
 import { loadCodemodeRuntime } from "./runtime";
 import { CodemodeSandbox, type CodemodeResult, type CodemodeRuntime } from "./sandbox";
 
@@ -58,6 +59,9 @@ const MAX_RECORDED_CALLS = 200;
 /** Text arguments the work log shows as a size, never as content. */
 const BULK_ARGS = new Set(["content", "new_string", "old_string", "newText", "oldText"]);
 const ERROR_PREVIEW_CHARS = 300;
+/** Truncated nested calls named in the result; the rest are counted. */
+const MAX_TRUNCATION_EXAMPLES = 5;
+const MAX_TRUNCATION_MESSAGE_CHARS = 2048;
 
 /**
  * Values scripts keep with `store()`/`load()`, stored with the conversation so they survive
@@ -187,13 +191,26 @@ export function createCodemodeTool(options: CodemodeToolOptions): ToolRegistrati
           },
         };
       };
+      // Nested calls whose text the tool cut: the script saw only part of it, so the model is told.
+      const truncations: { order: number; message: string }[] = [];
+      let truncatedCalls = 0;
+      let callOrder = 0;
+      const nextCall = () => callOrder++;
+      const noteTruncation = (order: number, message: string) => {
+        truncatedCalls += 1;
+        truncations.push({ order, message: preview(message, MAX_TRUNCATION_MESSAGE_CHARS) });
+        truncations.sort((a, b) => a.order - b.order);
+        if (truncations.length > MAX_TRUNCATION_EXAMPLES) truncations.pop();
+      };
       // Spend of the script's model calls, and images they returned that it never showed or saved.
       let usage: Usage | undefined;
       let generatedImages = 0;
       let handledImages = 0;
 
       const sandbox = new CodemodeSandbox({
-        tools: tools.map((tool) => nestedTool(tool, api, context, options, track)),
+        tools: tools.map((tool) =>
+          nestedTool(tool, api, context, options, track, nextCall, noteTruncation),
+        ),
         globals: [
           ...discoveryGlobals(tools),
           ...createModelGlobals(api.models, {
@@ -278,6 +295,19 @@ export function createCodemodeTool(options: CodemodeToolOptions): ToolRegistrati
             "that the script neither showed nor saved. Show each image block of result.output with " +
             "image(block), or save it with await saveImage(path, block).",
         });
+      if (truncatedCalls > 0) {
+        const omitted = truncatedCalls - truncations.length;
+        items.push({
+          type: "text",
+          text: [
+            "Warning: the script read truncated output from these calls, so its result may be based on partial text:",
+            ...truncations.map(({ message }) => `- ${message}`),
+            ...(omitted > 0
+              ? [`- Additional nested calls with truncated output: ${omitted}.`]
+              : []),
+          ].join("\n"),
+        });
+      }
       const output = truncateOutput(
         joinAdjacentText(items),
         parsed.options.maxOutputTokens ?? DEFAULT_MAX_OUTPUT_TOKENS,
@@ -305,6 +335,8 @@ function nestedTool(
   context: Context,
   options: CodemodeToolOptions,
   track: (record: CodemodeCallRecord) => { changed(): void; done(): void },
+  nextCall: () => number,
+  noteTruncation: (order: number, message: string) => void,
 ): CodemodeTool {
   return {
     name: tool.name,
@@ -315,6 +347,7 @@ function nestedTool(
         args: summarizeArgs(raw),
         status: "running",
       };
+      const order = nextCall();
       const progress = track(record);
       const started = performance.now();
       const waiting = (value: boolean) => {
@@ -322,9 +355,19 @@ function nestedTool(
         progress.changed();
       };
       try {
-        const value = await runNested(tool, raw, api, context, options, signal, waiting);
+        const { text, truncated } = await runNested(
+          tool,
+          raw,
+          api,
+          context,
+          options,
+          signal,
+          waiting,
+        );
+        if (truncated)
+          noteTruncation(order, `tools.${toCodemodeIdentifier(tool.name)}: ${truncated}`);
         record.status = "ok";
-        return value;
+        return text;
       } catch (error) {
         record.status = signal.aborted ? "cancelled" : "error";
         record.error = preview(
@@ -348,7 +391,7 @@ async function runNested(
   options: CodemodeToolOptions,
   signal: AbortSignal,
   waiting: (value: boolean) => void,
-): Promise<string> {
+): Promise<{ text: string; truncated?: string }> {
   const prepared = tool.prepareArguments ? tool.prepareArguments(raw ?? {}) : (raw ?? {});
   const args = validateToolArguments(tool, {
     type: "toolCall",
@@ -382,7 +425,13 @@ async function runNested(
     // Running details belong to the codemode call.
     details: async () => {},
   };
-  const result = await tool.execute(args, nestedApi, withAbortSignal(signal, context));
+  const returned = await tool.execute(args, nestedApi, withAbortSignal(signal, context));
+  // A tool that parks waits for something outside the script, which a script cannot hold open.
+  if (returned.kind)
+    throw new Error(
+      `Tool "${tool.name}" has to wait to finish, so call it directly instead of from a script.`,
+    );
+  const result = returned;
   const text = result.output
     ? result.output.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n")
     : chunks.join("");
@@ -394,7 +443,13 @@ async function runNested(
     throw new Error(
       [failure?.message, text].filter(Boolean).join("\n") || `Tool "${tool.name}" failed`,
     );
-  return text;
+  // Pi's tools report a cut as a `truncated` note (and where the rest went as `full_output`),
+  // never in the text the script receives.
+  const notes = [...diagnostics, ...(result.diagnostics ?? [])];
+  const cut = notes.find((note) => note.code === "truncated");
+  if (!cut) return { text };
+  const spill = notes.find((note) => note.code === "full_output");
+  return { text, truncated: spill ? `${cut.message}\n${spill.message}` : cut.message };
 }
 
 /** `searchTools(query, { limit })` and `describeTool(name)` over the tools a script can call. */
@@ -476,7 +531,7 @@ function codemodeDescription(tools: readonly ToolRegistration[]): string {
     `- Callable: ${names.join(", ") || "none"}.`,
     "- `models` runs image and classifier models with this chat's credentials: " +
       '`await models.getAvailableOfType("image")` lists usable ones; ' +
-      '`await models.generateImages(model, { input: [{ type: "text", text }] })` (model: a catalog entry or "provider/id") resolves to `{ output, stopReason, errorMessage }` ' +
+      '`await models.generateImages(model, { input: [{ type: "text", text }] }, { aspectRatio?: "16:9", size?: "2K" })` (model: a catalog entry or "provider/id"; options optional, values depend on the model) resolves to `{ output, stopReason, errorMessage }` ' +
       "with image blocks in `output`; show one with `image(block)` or write it into the project with " +
       "`await saveImage(path, block)` (asks for approval). " +
       "`await models.classify(model, { state, questions })` answers choice, score, or bool questions about JSON state.",

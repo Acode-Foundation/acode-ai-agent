@@ -1,8 +1,10 @@
 # Acode AI Agent
 
+<p align="center"><img src="https://raw.githubusercontent.com/Acode-Foundation/acode-ai-agent/main/assets/banner.png" alt="Acode AI Agent: a coding agent in an Acode tab" width="100%"></p>
+
 A coding agent for [Acode](https://acode.app). It opens as an editor tab, reads and edits your project, searches the web, and runs shell commands on Terminal-backed folders. You connect your own model provider.
 
-The agent core comes from [Pi](https://github.com/earendil-works/pi) (`@earendil-works/pi-durable` and `@earendil-works/pi-ai` 1.5.2): providers, durable sessions, compaction, queues, retries, and the `read`, `write`, `edit` and `bash` tools. This plugin adds the Acode side: the editor UI, the workspace sandbox, approvals, and everything needed to run in an Android WebView without Node.
+The agent core comes from [Pi](https://github.com/earendil-works/pi) (`@earendil-works/pi-durable` and `@earendil-works/pi-ai` 1.8.0): providers, durable sessions, compaction, queues, retries, and the `read`, `write`, `edit` and `bash` tools. This plugin adds the Acode side: the editor UI, the workspace sandbox, approvals, and everything needed to run in an Android WebView without Node.
 
 If you use Pi on a desktop, most of it carries over:
 
@@ -22,6 +24,19 @@ What differs: files go through Acode's `fsOperation` (local, SAF, FTP, SFTP), `b
 - An API key or subscription for a supported provider
 
 There is no backend. Requests go straight to the provider you connect.
+
+## Screenshots
+
+<table>
+  <tr>
+    <td align="center"><img src="https://raw.githubusercontent.com/Acode-Foundation/acode-ai-agent/main/assets/screenshots/chat.png" alt="New chat with starter prompts" width="240"><br><sub>Start a chat</sub></td>
+    <td align="center"><img src="https://raw.githubusercontent.com/Acode-Foundation/acode-ai-agent/main/assets/screenshots/codemode.png" alt="A codemode script card and its results table" width="240"><br><sub>Codemode script</sub></td>
+  </tr>
+  <tr>
+    <td align="center"><img src="https://raw.githubusercontent.com/Acode-Foundation/acode-ai-agent/main/assets/screenshots/question.png" alt="The agent asking which option to use" width="240"><br><sub>The agent asks instead of guessing</sub></td>
+    <td align="center"><img src="https://raw.githubusercontent.com/Acode-Foundation/acode-ai-agent/main/assets/screenshots/session.png" alt="Session sheet with permission, auto-compact, provider and model" width="240"><br><sub>Permission, provider and model</sub></td>
+  </tr>
+</table>
 
 ## Install
 
@@ -126,14 +141,14 @@ Anthropic is API-key only. Anthropic doesn't allow third-party apps to use Claud
 
 **Workspace** (any open folder)
 
-| Tool       | Does                                                                                                                            |
-| ---------- | ------------------------------------------------------------------------------------------------------------------------------- |
-| `read`     | Read text or images (`jpg`, `png`, `gif`, `webp`, `bmp`). Unsaved editor content wins. Long files page with `offset` / `limit`. |
-| `list_dir` | List a folder, 500 entries per call by default (max 2000)                                                                       |
-| `grep`     | Text or regex search with an optional file glob, 100 matches by default (max 1000)                                              |
-| `glob`     | Find files by pattern, 200 by default (max 1000)                                                                                |
-| `write`    | Create or replace a file                                                                                                        |
-| `edit`     | Exact text replacements in a file                                                                                               |
+| Tool       | Does                                                                                                                                                                                  |
+| ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `read`     | Read text or images (`jpg`, `png`, `gif`, `webp`, `bmp`); images too large for the model are scaled down first. Unsaved editor content wins. Long files page with `offset` / `limit`. |
+| `list_dir` | List a folder, 500 entries per call by default (max 2000)                                                                                                                             |
+| `grep`     | Text or regex search with an optional file glob, 100 matches by default (max 1000)                                                                                                    |
+| `glob`     | Find files by pattern, 200 by default (max 1000)                                                                                                                                      |
+| `write`    | Create or replace a file                                                                                                                                                              |
+| `edit`     | Exact text replacements in a file                                                                                                                                                     |
 
 Results that are cut off say so and explain how to get the rest. `grep` and `glob` also name any folders they skipped.
 
@@ -174,17 +189,17 @@ None of them overwrite an existing path. Open tabs follow moves and renames. A d
 
 The `codemode` tool is on by default (**Pi settings → Codemode** turns it off). The agent writes one JavaScript script that calls other tools as `await tools.read({ path })`, so it can run several reads or searches at once, chain them, and filter large results before they reach the model. Only the script's output goes back into the context, which saves model turns and tokens.
 
-- Scripts run in a QuickJS sandbox in a Web Worker: no DOM, network, file system or timers, only the tools. A script that loops forever is stopped by its timeout or **Stop**, and memory is capped at 64 MB.
-- The work log shows each script as one card: the tools it called with their results and times, its output, and the script itself.
+- Scripts run in Pi's QuickJS (WASI) runtime inside a Web Worker: no DOM, network, file system or timers, only the tools. A script that loops forever is stopped by its timeout or **Stop**, memory is capped at 64 MB, and runaway recursion throws a catchable `RangeError` instead of crashing the worker.
+- The work log shows each script as one card: the tools it called with their results and times, its output, and the script itself. If a script read truncated tool output, its result says which calls were cut.
 - Nested calls are validated and approved like direct ones (the prompt says "Codemode"), and edits are covered by **Undo**. Calls made before a script fails are not undone.
 - `store()` / `load()` keep small JSON values across scripts in the same chat.
 - Subagents, `ask_user_question` and `codemode` itself can't be called from scripts.
-- Scripts can run image and classifier models with the chat's credentials through `models` (for example OpenRouter's image models): `models.getAvailableOfType("image")`, `models.generateImages(model, { input })`, `models.classify(model, { state, questions })`. `saveImage(path, image)` writes a generated image into the project after the usual approval. Their cost counts toward the session. OpenRouter needs a credit balance for image output.
+- Scripts can run image and classifier models with the chat's credentials through `models` (for example OpenRouter's image models): `models.getAvailableOfType("image")`, `models.generateImages(model, { input }, { aspectRatio, size })`, `models.classify(model, { state, questions })`. `saveImage(path, image)` writes a generated image into the project after the usual approval. Their cost counts toward the session. OpenRouter needs a credit balance for image output.
 
 **Other**
 
 - `todo_write`: a checklist for multi-step work
-- `ask_user_question`: ask you to pick between options instead of guessing
+- `ask_user_question`: ask you to pick between options instead of guessing. The question waits until you answer, even across a reload; Acode shows **AI Agent has a question** while the tab is closed.
 - `tool_search`: load a deferred tool (see below)
 
 **Deferred tools**

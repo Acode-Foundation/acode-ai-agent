@@ -1,8 +1,7 @@
 import { expect, test } from "vitest";
 import { createAskTool } from "../src/ask/createAskTool.ts";
-import { QuestionGate } from "../src/ask/questionGate.ts";
-import { ASK_TOOL_NAME } from "../src/ask/types.ts";
-import { DECLINE_MESSAGE } from "../src/ask/response.ts";
+import type { TaskId } from "@earendil-works/pi-durable";
+import { decodeAnswer, encodeAnswer, QuestionGate } from "../src/ask/questionGate.ts";
 import { legacyTool } from "./toolHarness.ts";
 
 const questions = [
@@ -16,42 +15,52 @@ const questions = [
   },
 ];
 
-test("ask_user_question waits for a structured answer", async () => {
-  const gate = new QuestionGate();
-  const tool = legacyTool(createAskTool(gate));
-  expect(tool.name).toBe(ASK_TOOL_NAME);
-  const pending = tool.execute("q1", { questions });
-  await Promise.resolve();
-  expect(gate.pending?.questions[0]?.header).toBe("Cache");
-  gate.submit([
-    {
-      questionIndex: 0,
-      question: "Which cache?",
-      kind: "option",
-      answer: "Redis",
-    },
-  ]);
-  const result = await pending;
-  expect(result.content[0]).toMatchObject({
-    type: "text",
-    text: expect.stringContaining('"Which cache?"="Redis"'),
+test("answers cross the signal as JSON and a malformed one reads as skipped", () => {
+  const answers = [
+    { questionIndex: 0, question: "Which cache?", kind: "option" as const, answer: "Redis" },
+  ];
+  expect(decodeAnswer(encodeAnswer({ answers, cancelled: false }))).toEqual({
+    answers,
+    cancelled: false,
   });
-  expect(gate.pending).toBeUndefined();
+  expect(decodeAnswer({ cancelled: false, answers: "{" })).toEqual({
+    answers: [],
+    cancelled: true,
+  });
 });
 
-test("ask_user_question declines when the user skips or the run aborts", async () => {
+test("the gate shows one call's questions and sends the reply to that call", async () => {
   const gate = new QuestionGate();
-  const tool = legacyTool(createAskTool(gate));
-  const skipped = tool.execute("q2", { questions });
-  await Promise.resolve();
+  const replies: unknown[] = [];
+  gate.connect(async (taskId, result) => {
+    replies.push([taskId, result.cancelled]);
+  });
+  expect(gate.show("t1" as TaskId, questions)).toBe(true);
+  expect(gate.show("t1" as TaskId, questions)).toBe(true);
+  expect(gate.show("t2" as TaskId, questions)).toBe(false);
+  gate.dismiss("t2" as TaskId);
+  expect(gate.pending?.id).toBe("ask:t1");
   gate.cancel();
-  expect((await skipped).content[0]).toEqual({ type: "text", text: DECLINE_MESSAGE });
+  expect(gate.pending).toBeUndefined();
+  expect(replies).toEqual([["t1", true]]);
+  gate.show("t3" as TaskId, questions);
+  gate.clear();
+  expect(replies).toHaveLength(1);
+});
 
-  const abort = new AbortController();
-  const aborted = tool.execute("q3", { questions }, abort.signal);
-  await Promise.resolve();
-  abort.abort();
-  expect((await aborted).content[0]).toEqual({ type: "text", text: DECLINE_MESSAGE });
+test("withdrawn questions stay closed until their call is dismissed", () => {
+  const gate = new QuestionGate();
+  expect(gate.withdraw()).toBeUndefined();
+  gate.show("t1" as TaskId, questions);
+  expect(gate.withdraw()).toBe("t1");
+  expect(gate.pending).toBeUndefined();
+  // The call still reads as parked until its cancel runs: a view update must not reopen it.
+  expect(gate.show("t1" as TaskId, questions)).toBe(false);
+  expect(gate.show("t2" as TaskId, questions)).toBe(true);
+  gate.clear();
+  // A stop that failed dismisses it, so the still-parked call can show its questions again.
+  gate.dismiss("t1" as TaskId);
+  expect(gate.show("t1" as TaskId, questions)).toBe(true);
 });
 
 test("ask_user_question rejects invalid questionnaires without opening the UI", async () => {
