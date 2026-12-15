@@ -196,11 +196,15 @@ export class AgentController {
     } catch (error) {
       console.warn("Cached Pi model catalogs could not be restored", error);
     }
-    const availableModels = await this.providers.refreshModelAvailability(
-      this.settings.value.providerId,
-    );
+    // Keep the picker accessible when discovery fails for the saved provider.
+    const availableModels = await this.providers
+      .refreshModelAvailability(this.settings.value.providerId)
+      .catch((error) => {
+        console.warn("AI model availability could not be refreshed", error);
+        return undefined;
+      });
     if (
-      availableModels.length &&
+      availableModels?.length &&
       !availableModels.some((model) => model.id === this.settings.value.modelId)
     ) {
       const model = preferredModel(this.settings.value.providerId, availableModels);
@@ -223,6 +227,7 @@ export class AgentController {
       };
       this.#emit();
     }
+    if (!availableModels) return;
     const { providerId, modelId } = this.#model();
     void this.#refreshProviderModel(providerId, modelId);
   }

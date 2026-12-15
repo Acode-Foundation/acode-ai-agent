@@ -124,6 +124,7 @@ class AcodeAiAgentPlugin {
 
   async destroy(): Promise<void> {
     const controller = this.#controller;
+    const starting = this.#starting;
     this.#controller = null;
     this.#starting = undefined;
     this.#ready = false;
@@ -135,6 +136,8 @@ class AcodeAiAgentPlugin {
     await this.#closeTabs();
     this.#disposeIcon?.();
     this.#disposeIcon = null;
+    // Initialization can still create a session after the tab has been closed.
+    await starting?.catch(() => undefined);
     await controller?.dispose();
     disposeNativeHttp();
     for (const command of COMMANDS) acode.removeCommand(command);

@@ -6,12 +6,22 @@ import { SponsorBudget } from "../src/suggestions/session";
 import { mountSidebar } from "../src/ui/sidebar/mountSidebar";
 
 vi.mock("../src/app/agentController", () => ({ AgentController: vi.fn() }));
+vi.mock("../src/session/chatStore", () => ({
+  ChatStore: class {
+    async hydrate() {}
+    list() {
+      return [];
+    }
+  },
+}));
+vi.mock("../src/platform/modelCatalogStore", () => ({ createModelCatalogStore: () => undefined }));
 vi.mock("../src/ui/mount", () => ({ mountApp: vi.fn(), unmountApp: vi.fn() }));
 vi.mock("../src/ui/sidebar/mountSidebar", () => ({
   mountSidebar: vi.fn(),
   unmountSidebar: vi.fn(),
 }));
 vi.mock("../src/platform/nativeHttp", () => ({
+  nativeFetch: async () => new Response(null, { status: 503 }),
   initializeNativeHttp: vi.fn(),
   disposeNativeHttp: vi.fn(),
 }));
@@ -40,6 +50,7 @@ async function setupPlugin({ preinstalled = false, pendingSignIn = false } = {})
       ),
     },
     initialize: vi.fn(async () => {}),
+    dispose: vi.fn(),
     refreshWorkspaces: vi.fn(),
     newConversation: vi.fn(),
     selectChat: vi.fn(async (chatId: string) => {
@@ -78,8 +89,12 @@ async function setupPlugin({ preinstalled = false, pendingSignIn = false } = {})
       files.delete(this.options.id);
       this.onclose?.();
     }
+    remove() {
+      this.close();
+    }
   }
   let initialize: Parameters<typeof acode.setPluginInit>[1] | undefined;
+  let unmount: (() => Promise<void>) | undefined;
   let sidebarActions: Parameters<typeof mountSidebar>[2] | undefined;
   let selectSidebar: (() => void) | undefined;
   const modules = new Map<string, unknown>();
@@ -91,6 +106,7 @@ async function setupPlugin({ preinstalled = false, pendingSignIn = false } = {})
       if (name === "EditorFile") return EditorFile;
       if (name === "sidebarApps")
         return {
+          remove: vi.fn(),
           add: (
             ...args: [...Parameters<Acode.SidebarApps["add"]>, { deferUntilVisible: boolean }]
           ) => {
@@ -102,12 +118,15 @@ async function setupPlugin({ preinstalled = false, pendingSignIn = false } = {})
         };
     },
     addCommand: vi.fn(),
+    removeCommand: vi.fn(),
     pushNotification: vi.fn(),
     define: (name: string, value: unknown) => modules.set(name, value),
     setPluginInit: (id: string, init: Parameters<typeof acode.setPluginInit>[1]) => {
       if (id === plugin.id) initialize = init;
     },
-    setPluginUnmount: vi.fn(),
+    setPluginUnmount: (id: string, destroy: () => Promise<void>) => {
+      if (id === plugin.id) unmount = destroy;
+    },
   };
   vi.stubGlobal("acode", host);
   vi.stubGlobal("editorManager", manager);
@@ -132,6 +151,7 @@ async function setupPlugin({ preinstalled = false, pendingSignIn = false } = {})
     runtime,
     files,
     notify: host.pushNotification,
+    unmount: required(unmount, "plugin teardown"),
     selectSidebar: required(selectSidebar, "sidebar selection"),
     command(name: string) {
       const entry = host.addCommand.mock.calls.find(([cmd]) => cmd.name === `${plugin.id}:${name}`);
@@ -181,6 +201,51 @@ test("a preinstalled Agent command can retry after a failed startup", async () =
   host.runtime.open("owner");
   await vi.waitFor(() => expect(host.files.size).toBe(1));
   expect(host.controller.initialize).toHaveBeenCalledTimes(2);
+});
+
+test("unmount waits for pending startup and suppresses queued actions", async () => {
+  const host = await setupPlugin({ preinstalled: true });
+  const startup = Promise.withResolvers<void>();
+  host.controller.initialize.mockReturnValueOnce(startup.promise);
+  host.runtime.open();
+  const destroyed = host.unmount();
+  await new Promise((resolve) => setImmediate(resolve));
+  expect(host.controller.dispose).not.toHaveBeenCalled();
+  startup.resolve();
+  await destroyed;
+  expect(host.controller.dispose).toHaveBeenCalledOnce();
+  expect(host.files.size).toBe(0);
+  expect(host.notify).not.toHaveBeenCalled();
+});
+
+test("failed ChatGPT discovery without a cached catalog still allows opening and switching providers", async () => {
+  const { AgentController: Controller } = await vi.importActual<
+    typeof import("../src/app/agentController")
+  >("../src/app/agentController");
+  vi.stubGlobal("localStorage", { getItem: () => null, setItem: vi.fn() });
+  const controller = new Controller(null);
+  controller.settings.update({ providerId: "chatgpt", modelId: "gpt-5.4" });
+  await controller.credentials.modify("chatgpt", async () => ({
+    type: "oauth",
+    access: "fixture",
+    refresh: "fixture",
+    expires: Number.MAX_SAFE_INTEGER,
+    scopes: ["chatgpt.tokens.use.direct"],
+  }));
+  vi.mocked(AgentController).mockImplementationOnce(function () {
+    return controller;
+  });
+  const host = await setupPlugin({ preinstalled: true });
+  host.selectSidebar();
+  host.command("open");
+  await expect(host.runtime.selectProvider("chatgpt")).rejects.toThrow(/discovery failed/);
+  expect(host.files.size).toBe(1);
+  expect(mountSidebar).toHaveBeenCalledWith(expect.anything(), controller, expect.anything());
+  expect(host.notify).not.toHaveBeenCalled();
+  expect(controller.state.models).toEqual([]);
+  await host.runtime.selectProvider("openai");
+  expect(controller.state.settings.providerId).toBe("openai");
+  await host.unmount();
 });
 
 test.each([
