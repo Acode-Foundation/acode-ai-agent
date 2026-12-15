@@ -378,8 +378,11 @@ export class ProviderRegistry {
           });
         } catch (error) {
           credential = await this.#credentials.read(providerId);
-          if (credential?.type !== "oauth" || !Array.isArray(credential.availableModels))
+          if (credential?.type !== "oauth" || !Array.isArray(credential.availableModels)) {
+            // No account catalog: don't offer the unfiltered OpenAI model list.
+            this.#availableModelIds.set(providerId, new Set());
             throw error;
+          }
         }
       }
       const available =
