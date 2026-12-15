@@ -3,6 +3,7 @@ import plugin from "../plugin.json";
 import { buildComposerRequest, type ActionSubject, type ComposerRequest } from "./app/agentActions";
 import { AgentController } from "./app/agentController";
 import { Mailbox } from "./core/events";
+import type { ProviderId } from "./core/types";
 import { getCodeHighlight } from "./platform/codeHighlight";
 import {
   captureEditor,
@@ -36,6 +37,10 @@ const COMMANDS = [
 const TAB_ID = `${plugin.id}:tab`;
 const SIDEBAR_ID = `${plugin.id}:sidebar`;
 
+type SidebarApps = Acode.SidebarApps & {
+  add(...args: [...Parameters<Acode.SidebarApps["add"]>, { deferUntilVisible: boolean }]): void;
+};
+
 type AgentTab = {
   file: Acode.EditorFile;
   root: HTMLElement;
@@ -46,6 +51,8 @@ type AgentTab = {
 class AcodeAiAgentPlugin {
   #tabs = new Map<string, AgentTab>();
   #controller: AgentController | null = null;
+  #starting?: Promise<void>;
+  #ready = false;
   #sidebarContainer: HTMLElement | null = null;
   #sidebarApps: Acode.SidebarApps | null = null;
   #disposeHostMenus: (() => void) | null = null;
@@ -55,19 +62,39 @@ class AcodeAiAgentPlugin {
   async init(
     baseUrl: string,
     _$page: Acode.WCPage,
-    options: Acode.PluginInitOptions,
+    options: Acode.PluginInitOptions & { preinstalled?: boolean },
   ): Promise<void> {
-    initializeNativeHttp();
     setPluginBaseUrl(baseUrl);
     this.#disposeIcon = installPluginIcon();
     const controller = new AgentController(options.ctx);
     this.#controller = controller;
     this.#registerCommands();
     this.#exposeExtensionApi(controller);
-    this.#registerSidebar(controller);
+    this.#registerSidebar(controller, options.preinstalled === true);
     this.#disposeHostMenus = registerHostMenus(plugin.id, (request) =>
       this.#runHostActionSafely(request),
     );
+    if (options.preinstalled) {
+      // A browser sign-in can return to a restarted app before the user opens the Agent.
+      const pending = await controller.credentials.pendingSignIn("openrouter").catch((error) => {
+        console.warn("Could not check for a pending AI sign-in", error);
+      });
+      if (!pending || pending.expiresAt <= Date.now() || controller !== this.#controller) return;
+    }
+    await this.#activate(controller).catch(this.#reportError);
+  }
+
+  #activate(controller: AgentController): Promise<void> {
+    return (this.#starting ??= this.#start(controller).catch((error) => {
+      if (this.#controller === controller) this.#starting = undefined;
+      throw error;
+    }));
+  }
+
+  async #start(controller: AgentController): Promise<void> {
+    initializeNativeHttp();
+    await controller.initialize();
+    if (this.#controller !== controller) return;
     this.#disposePill = installWorkingPill({
       state: () => controller.state,
       subscribe: (listener) => controller.changes.subscribe(listener),
@@ -77,17 +104,29 @@ class AcodeAiAgentPlugin {
       openChat: () => this.#returnToChat(),
     });
 
-    try {
-      await controller.initialize();
-    } catch (error) {
-      console.error("AI agent initialization failed", error);
-      acode.pushNotification(plugin.name, error instanceof Error ? error.message : String(error), {
-        type: "error",
-      });
-    }
+    this.#ready = true;
   }
 
+  async #withAgent<T>(action: (controller: AgentController) => T): Promise<T> {
+    const controller = this.#controller;
+    if (!controller) throw new Error("AI Agent is not running.");
+    if (!this.#ready) await this.#activate(controller);
+    if (controller !== this.#controller) throw new Error("AI Agent is not running.");
+    return action(controller);
+  }
+
+  #reportError = (error: unknown): void => {
+    if (!this.#controller) return;
+    acode.pushNotification(plugin.name, error instanceof Error ? error.message : String(error), {
+      type: "error",
+    });
+  };
+
   async destroy(): Promise<void> {
+    const controller = this.#controller;
+    this.#controller = null;
+    this.#starting = undefined;
+    this.#ready = false;
     this.#disposeHostMenus?.();
     this.#disposeHostMenus = null;
     this.#disposePill?.();
@@ -96,8 +135,7 @@ class AcodeAiAgentPlugin {
     await this.#closeTabs();
     this.#disposeIcon?.();
     this.#disposeIcon = null;
-    await this.#controller?.dispose();
-    this.#controller = null;
+    await controller?.dispose();
     disposeNativeHttp();
     for (const command of COMMANDS) acode.removeCommand(command);
   }
@@ -114,7 +152,9 @@ class AcodeAiAgentPlugin {
   }
 
   open(chatId?: string): void {
-    this.#openTab(TAB_ID, chatId ?? this.#controller?.state.activeChatId);
+    void this.#withAgent((controller) =>
+      this.#openTab(TAB_ID, chatId ?? controller.state.activeChatId),
+    ).catch(this.#reportError);
   }
 
   #openTab(tabId: string, chatId?: string): void {
@@ -162,13 +202,7 @@ class AcodeAiAgentPlugin {
     file.onfocus = () => {
       const targetId = record.binding.chatId;
       if (!targetId || controller.state.activeChatId === targetId) return;
-      void controller.selectChat(targetId).catch((error) => {
-        acode.pushNotification(
-          plugin.name,
-          error instanceof Error ? error.message : String(error),
-          { type: "error" },
-        );
-      });
+      void controller.selectChat(targetId).catch(this.#reportError);
     };
     file.onclose = () => {
       unmountApp(root);
@@ -191,16 +225,15 @@ class AcodeAiAgentPlugin {
   }
 
   #runHostActionSafely(request: HostActionRequest): void {
-    void this.#runHostAction(request).catch((error) => {
-      acode.pushNotification(plugin.name, error instanceof Error ? error.message : String(error), {
-        type: "error",
-      });
-    });
+    void this.#withAgent((controller) => this.#runHostAction(controller, request)).catch(
+      this.#reportError,
+    );
   }
 
-  async #runHostAction({ action, source }: HostActionRequest): Promise<void> {
-    const controller = this.#controller;
-    if (!controller) throw new Error("The AI Agent is still starting.");
+  async #runHostAction(
+    controller: AgentController,
+    { action, source }: HostActionRequest,
+  ): Promise<void> {
     const subject: ActionSubject =
       source.kind === "terminal"
         ? source
@@ -269,8 +302,10 @@ class AcodeAiAgentPlugin {
       name: NEW_COMMAND,
       description: "AI Agent: New conversation",
       exec: () => {
-        this.open();
-        void this.#controller?.newConversation();
+        void this.#withAgent(async (controller) => {
+          this.open();
+          await controller.newConversation();
+        }).catch(this.#reportError);
         return true;
       },
     });
@@ -295,20 +330,14 @@ class AcodeAiAgentPlugin {
       name: RANDOM_PROJECT_COMMAND,
       description: "AI Agent: New Random project",
       exec: () => {
-        void this.#createRandomProject().catch((error) => {
-          acode.pushNotification(
-            plugin.name,
-            error instanceof Error ? error.message : String(error),
-            { type: "error" },
-          );
-        });
+        void this.#withAgent(() => this.#createRandomProject()).catch(this.#reportError);
         return true;
       },
     });
   }
 
-  #registerSidebar(controller: AgentController): void {
-    const sidebarApps = acode.require("sidebarApps");
+  #registerSidebar(controller: AgentController, lazy: boolean): void {
+    const sidebarApps = acode.require("sidebarApps") as SidebarApps | undefined;
     if (!sidebarApps) {
       console.warn(
         "Acode sidebar apps API is unavailable; the Agent editor tab will remain available.",
@@ -316,34 +345,39 @@ class AcodeAiAgentPlugin {
       return;
     }
     this.#sidebarApps = sidebarApps;
+    const mount = (container: HTMLElement) => {
+      this.#sidebarContainer = container;
+      mountSidebar(container, controller, {
+        onOpenAgent: () => this.open(),
+        onOpenSession: async (chatId) => {
+          this.open(chatId);
+          await controller.selectChat(chatId);
+        },
+        onOpenSessionInNewTab: async (chatId) => {
+          this.#openTab(`${TAB_ID}:${chatId}`, chatId);
+          await controller.selectChat(chatId);
+        },
+        onNewSession: async (workspaceId) => {
+          this.open();
+          await controller.newConversation(workspaceId);
+        },
+        onCreateProject: (name) => this.#createRandomProject(name),
+        onDeleteSession: (chatId) => this.#deleteSession(chatId),
+      });
+    };
     sidebarApps.add(
       AGENT_ICON_CLASS,
       SIDEBAR_ID,
       "AI Agent",
-      (container) => {
-        this.#sidebarContainer = container;
-        mountSidebar(container, controller, {
-          onOpenAgent: () => this.open(),
-          onOpenSession: async (chatId) => {
-            this.open(chatId);
-            await controller.selectChat(chatId);
-          },
-          onOpenSessionInNewTab: async (chatId) => {
-            this.#openTab(`${TAB_ID}:${chatId}`, chatId);
-            await controller.selectChat(chatId);
-          },
-          onNewSession: async (workspaceId) => {
-            this.open();
-            await controller.newConversation(workspaceId);
-          },
-          onCreateProject: (name) => this.#createRandomProject(name),
-          onDeleteSession: (chatId) => this.#deleteSession(chatId),
-        });
-      },
+      lazy ? () => {} : mount,
       false,
-      () => {
-        void controller.refreshWorkspaces();
+      (container) => {
+        void this.#withAgent(async () => {
+          if (!this.#sidebarContainer) mount(container);
+          await controller.refreshWorkspaces();
+        }).catch(this.#reportError);
       },
+      { deferUntilVisible: lazy },
     );
   }
 
@@ -387,7 +421,7 @@ class AcodeAiAgentPlugin {
         registerProvider: controller.registerProvider.bind(controller),
         registerContext: controller.registerContext.bind(controller),
         registerFeature: controller.registerFeature.bind(controller),
-        selectProvider: controller.selectProvider.bind(controller),
+        selectProvider: (id: ProviderId) => this.#withAgent((agent) => agent.selectProvider(id)),
         open: this.open.bind(this),
       }),
     );
@@ -400,7 +434,5 @@ if (window.acode) {
   acode.setPluginInit(plugin.id, async (baseUrl, $page, options) =>
     instance.init(baseUrl, $page, options),
   );
-  acode.setPluginUnmount(plugin.id, () => {
-    void instance.destroy();
-  });
+  acode.setPluginUnmount(plugin.id, () => instance.destroy());
 }

@@ -56,7 +56,7 @@ export class AgentController {
   readonly credentials: PortableCredentialStore;
   readonly providers: ProviderRegistry;
   readonly extensions = new ExtensionRegistry();
-  #sessionStore = new ChatStore();
+  #chats?: ChatStore;
   #sessions = new Map<string, AgentSession>();
   #sessionListeners = new Map<string, () => void>();
   #activeId?: string;
@@ -100,6 +100,14 @@ export class AgentController {
       this.#activeSession()?.applySettings();
       this.#emit();
     });
+  }
+
+  get #sessionStore(): ChatStore {
+    return (this.#chats ??= new ChatStore());
+  }
+
+  #subscribeToHost(): void {
+    if (this.#hostUnsubscribers.length) return;
     this.#hostUnsubscribers = [
       sponsorPreferencesChanged.subscribe((value) => this.sponsorBudget.consentChanged(value)),
       sponsorIdentityCleared.subscribe(() => this.sponsorBudget.clearCards()),
@@ -148,6 +156,7 @@ export class AgentController {
   }
 
   async initialize(): Promise<void> {
+    this.#subscribeToHost();
     let started!: () => void;
     this.#startup = new Promise((resolve) => {
       started = resolve;
