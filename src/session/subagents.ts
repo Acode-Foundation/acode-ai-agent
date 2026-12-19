@@ -6,10 +6,13 @@ import {
   AssistantEntry,
   configure,
   defineTool,
+  type ConversationId,
   type EntryId,
   SubmissionSettled,
+  type TaskId,
   type ToolExecutionApi,
   type ToolRegistration,
+  type Tx,
 } from "@earendil-works/pi-durable";
 
 export const SUBAGENT_TOOL_NAME = "subagent";
@@ -159,41 +162,41 @@ export function createSubagentTool(
       }
       const agent: SubagentProfile = args.agent ?? "explore";
       const profile: Profile = PROFILES[agent];
-      let modelDetails: Partial<SubagentModelResolution> | undefined;
-      const child = await api.commit(async (tx) => {
-        // Ownership records the child, so a rerun of this call reuses it.
-        const existing = (await tx.scanConversations({ ownerTaskId: api.taskId }, 1)).items[0];
-        if (existing) {
-          const { model, thinkingLevel } = await tx.doc(AgentDoc, existing.id);
-          if (model) {
-            modelDetails = { providerId: model.provider, modelId: model.modelId, thinkingLevel };
-          }
-          return existing.id;
-        }
-        // Only a new child takes the current subagent model settings. A resumed child keeps its
-        // own stored model, even if the settings changed after it was created.
+      // Ownership records the child, so a rerun of this call reuses it without resolving settings.
+      let child = await api.commit((tx) => findOwnedSubagent(tx, api.taskId), callContext);
+      if (!child) {
+        // Resolving may refresh network credentials, so it must never run on the Session commit line.
         const resolvedModel = await resolveModel?.(agent);
-        modelDetails = resolvedModel;
-        const created = await tx.createConversation({
-          ownership: { kind: "task", taskId: api.taskId },
-        });
-        // The child starts as a copy of this conversation's agent: model, thinking level, extensions.
-        // Omitted model fields keep that inheritance; an explicit choice replaces just those fields.
-        await configure(tx, created.id, {
-          ...(resolvedModel
-            ? {
-                model: { provider: resolvedModel.providerId, modelId: resolvedModel.modelId },
-                thinkingLevel: resolvedModel.thinkingLevel,
-                modelTools: resolvedModel.supportsTools === false ? [] : null,
-              }
-            : {}),
-          tools: tools().filter((tool) => profile.tools(tool.name)),
-          instructions: profile.instructions,
-        });
-        return created.id;
-      }, callContext);
+        child = await api.commit(async (tx) => {
+          // Another parallel call may have created the owned child while resolution was in flight.
+          const existing = await findOwnedSubagent(tx, api.taskId);
+          if (existing) return existing;
+
+          const created = await tx.createConversation({
+            ownership: { kind: "task", taskId: api.taskId },
+          });
+          // The child starts as a copy of this conversation's agent: model, thinking level, extensions.
+          // Omitted model fields keep that inheritance; an explicit choice replaces just those fields.
+          await configure(tx, created.id, {
+            ...(resolvedModel
+              ? {
+                  model: { provider: resolvedModel.providerId, modelId: resolvedModel.modelId },
+                  thinkingLevel: resolvedModel.thinkingLevel,
+                  modelTools: resolvedModel.supportsTools === false ? [] : null,
+                }
+              : {}),
+            tools: tools().filter((tool) => profile.tools(tool.name)),
+            instructions: profile.instructions,
+          });
+          return {
+            conversationId: created.id,
+            modelDetails: resolvedModel,
+          };
+        }, callContext);
+      }
+      const { conversationId: childId, modelDetails } = child;
       const details: SubagentDetails = {
-        conversationId: child,
+        conversationId: childId,
         agent,
         task: args.task,
         ...(modelDetails
@@ -209,7 +212,7 @@ export function createSubagentTool(
       };
       await api.details(details, callContext);
 
-      const handle = await api.conversation(child, callContext);
+      const handle = await api.conversation(childId, callContext);
       if (!handle) throw new Error("The subagent conversation is missing.");
       // The request ID makes a rerun find the same submission; it signals this call when it settles.
       await handle.submit(
@@ -225,6 +228,23 @@ export function createSubagentTool(
       return { kind: "sleep", checkpoint: details, signals: [SubmissionSettled.key(SETTLED_KEY)] };
     },
   });
+}
+
+type OwnedSubagent = {
+  conversationId: ConversationId;
+  modelDetails?: Partial<SubagentModelResolution>;
+};
+
+async function findOwnedSubagent(tx: Tx, taskId: TaskId): Promise<OwnedSubagent | undefined> {
+  const existing = (await tx.scanConversations({ ownerTaskId: taskId }, 1)).items[0];
+  if (!existing) return undefined;
+  const { model, thinkingLevel } = await tx.doc(AgentDoc, existing.id);
+  return {
+    conversationId: existing.id,
+    ...(model
+      ? { modelDetails: { providerId: model.provider, modelId: model.modelId, thinkingLevel } }
+      : {}),
+  };
 }
 
 async function answerText(

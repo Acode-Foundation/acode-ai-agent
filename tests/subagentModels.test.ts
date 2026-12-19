@@ -115,6 +115,116 @@ test("a replayed subagent call reuses its child without applying new model setti
   });
 });
 
+test("subagent model resolution runs outside commits and a failed refresh creates no child", async () => {
+  let insideCommit = false;
+  let created = 0;
+  const tx = {
+    scanConversations: async () => ({ items: [] }),
+    createConversation: async () => {
+      created += 1;
+      return { id: 42 };
+    },
+  };
+  const tool = createSubagentTool(
+    () => [],
+    async () => {
+      expect(insideCommit).toBe(false);
+      await Promise.resolve();
+      throw new Error("model settings could not be refreshed");
+    },
+  );
+  const commit = async (callback: (transaction: typeof tx) => Promise<number>) => {
+    insideCommit = true;
+    try {
+      return await callback(tx);
+    } finally {
+      insideCommit = false;
+    }
+  };
+  await expect(
+    runTool(
+      tool,
+      { task: "Do the task.", agent: "general" },
+      {
+        api: {
+          readSignal: async () => undefined,
+          commit,
+          conversation: async () => ({ submit: async () => undefined }),
+        } as never,
+      },
+    ),
+  ).rejects.toThrow("model settings could not be refreshed");
+  expect(created).toBe(0);
+});
+
+test("a child created during model resolution is reused on the second lookup", async () => {
+  let insideCommit = false;
+  let scans = 0;
+  let created = 0;
+  let configured = 0;
+  const tx = {
+    scanConversations: async () => {
+      scans += 1;
+      return { items: scans === 1 ? [] : [{ id: 73 }] };
+    },
+    doc: async () => ({
+      model: { provider: "stored-provider", modelId: "stored-model" },
+      thinkingLevel: "high",
+    }),
+    createConversation: async () => {
+      created += 1;
+      return { id: 42 };
+    },
+    configure: async () => {
+      configured += 1;
+    },
+  };
+  const tool = createSubagentTool(
+    () => [],
+    async () => {
+      expect(insideCommit).toBe(false);
+      await Promise.resolve();
+      return {
+        providerId: "refreshed-provider",
+        modelId: "refreshed-model",
+        thinkingLevel: "low",
+        supportsTools: false,
+      };
+    },
+  );
+  const commit = async (callback: (transaction: typeof tx) => Promise<number>) => {
+    insideCommit = true;
+    try {
+      return await callback(tx);
+    } finally {
+      insideCommit = false;
+    }
+  };
+  const output = await runTool(
+    tool,
+    { task: "Do the task.", agent: "general" },
+    {
+      api: {
+        readSignal: async () => undefined,
+        commit,
+        conversation: async () => ({ submit: async () => undefined }),
+      } as never,
+    },
+  );
+  expect(scans).toBe(2);
+  expect(created).toBe(0);
+  expect(configured).toBe(0);
+  expect(output.isError).toBeUndefined();
+  expect(output.details).toEqual({
+    conversationId: 73,
+    providerId: "stored-provider",
+    modelId: "stored-model",
+    thinkingLevel: "high",
+    agent: "general",
+    task: "Do the task.",
+  });
+});
+
 test("subagent model resolution reports tool-disabled overrides", async () => {
   const endpoint = finalizeCustomEndpoint(
     {
