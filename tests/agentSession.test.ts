@@ -65,6 +65,8 @@ function environment() {
   const providers = {
     models,
     harnessModels: models,
+    refreshModelAvailability: async (providerId: string) =>
+      providerId === faux.provider.id ? [...models.getModels(faux.provider.id)] : [],
     resolveModel: () => faux.getModel(),
     resolveModelStrict: (providerId: string, modelId: string) => {
       if (providerId !== faux.provider.id)
