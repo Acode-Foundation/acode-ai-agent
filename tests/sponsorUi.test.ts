@@ -37,6 +37,9 @@ vi.mock("../src/suggestions/androidConsent", async (load) => ({
   readAndroidConsentSignals: async () => undefined,
 }));
 
+// Real IntersectionObserver entries carry the target's rect; Elo 0.9 reports it as the ad's placement.
+const boundingClientRect = new DOMRect(0, 0, 320, 72);
+
 const ad = {
   title: "Hosting",
   description: "Deploy and monitor a web application from your phone.",
@@ -235,6 +238,7 @@ test("offers consent during the first wait and docks the suggestion above the in
     { maxHeight: 72, maxWidth: 320 },
     expect.any(Function),
     expect.any(Function),
+    "chat",
   );
   await act(async () => {
     fill(sponsor);
@@ -350,6 +354,7 @@ test("reuses one cached ad across waits until the user dismisses it", async () =
     { maxHeight: 72, maxWidth: 320 },
     expect.any(Function),
     expect.any(Function),
+    "chat",
   );
   expect(root.querySelector(".sponsor-thumbnail")).toBeTruthy();
   await draw("first", false);
@@ -689,7 +694,8 @@ test("the visible opt-in stays above the composer through later replies in its c
     "IntersectionObserver",
     class {
       constructor(callback: (entries: Partial<IntersectionObserverEntry>[]) => void) {
-        intersect = (ratio) => callback([{ isIntersecting: ratio > 0, intersectionRatio: ratio }]);
+        intersect = (ratio) =>
+          callback([{ isIntersecting: ratio > 0, intersectionRatio: ratio, boundingClientRect }]);
       }
       observe() {}
       disconnect() {}
@@ -900,7 +906,9 @@ test("SDK dwell requires a continuous visible second and stops on pause or withd
     class {
       constructor(callback: (entries: object[]) => void) {
         intersect = (intersectionRatio) =>
-          callback([{ isIntersecting: intersectionRatio > 0, intersectionRatio }]);
+          callback([
+            { isIntersecting: intersectionRatio > 0, intersectionRatio, boundingClientRect },
+          ]);
       }
       observe() {}
       disconnect = disconnect;
@@ -940,7 +948,12 @@ test("SDK dwell requires a continuous visible second and stops on pause or withd
   await vi.advanceTimersByTimeAsync(1100);
   expect(clear).toHaveBeenCalledOnce();
   expect(root.querySelector("a")).toBeNull();
-  expect(sdk.trackRender).toHaveBeenCalledOnce();
+  // The SDK pings render at mount, then adds the card's placement on its first layout.
+  expect(sdk.trackRender).toHaveBeenCalledTimes(2);
+  expect(sdk.trackRender).toHaveBeenLastCalledWith(
+    expect.anything(),
+    expect.objectContaining({ width: 320, height: 72 }),
+  );
   expect(sdk.trackImpression).toHaveBeenCalledOnce();
 });
 
@@ -1247,7 +1260,8 @@ test("the real SDK view starts the cooldown after dwell, even if impression deli
     "IntersectionObserver",
     class {
       constructor(callback: (entries: object[]) => void) {
-        intersect = (ratio) => callback([{ isIntersecting: ratio > 0, intersectionRatio: ratio }]);
+        intersect = (ratio) =>
+          callback([{ isIntersecting: ratio > 0, intersectionRatio: ratio, boundingClientRect }]);
       }
       observe() {}
       disconnect() {}
@@ -1301,7 +1315,8 @@ test("an incomplete consent read after dwell retries instead of dropping the imp
     "IntersectionObserver",
     class {
       constructor(callback: (entries: object[]) => void) {
-        intersect = (ratio) => callback([{ isIntersecting: ratio > 0, intersectionRatio: ratio }]);
+        intersect = (ratio) =>
+          callback([{ isIntersecting: ratio > 0, intersectionRatio: ratio, boundingClientRect }]);
       }
       observe() {}
       disconnect() {}
@@ -1669,6 +1684,7 @@ test("a waiting request classifies the latest history even when its turn ID is u
     { maxHeight: 72, maxWidth: 320 },
     expect.any(Function),
     expect.any(Function),
+    "chat",
   );
 });
 

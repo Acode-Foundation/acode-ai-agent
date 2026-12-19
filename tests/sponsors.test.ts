@@ -85,6 +85,7 @@ test("requests on the first eligible wait, never from restored history or answer
     ["Cloud hosting and deployment"],
     expect.any(AbortSignal),
     expect.any(Function),
+    "chat",
   );
   expect(f.budget.card("chat")?.sponsor).toBe(sponsor);
   f.start("first", { answer: "Starting answer" });
@@ -392,6 +393,7 @@ test("chat history supplies only bounded fixed topics, with current prompts taki
     ["Databases and data storage"],
     expect.any(AbortSignal),
     expect.any(Function),
+    "chat",
   );
 });
 
