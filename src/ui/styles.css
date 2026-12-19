@@ -3429,6 +3429,211 @@ span.file-glyph.file {
   flex-direction: column;
   gap: 6px;
 }
+.sheet.model-settings,
+.sheet.config.picker.subagent-models {
+  max-height: 88%;
+  height: auto;
+  min-height: 0;
+  padding-bottom: 0;
+  overflow: hidden;
+}
+.sheet.model-settings {
+  display: grid;
+  grid-template-rows: auto auto minmax(0, 1fr);
+}
+.sheet.model-settings .sheet-header {
+  margin-bottom: 8px;
+}
+.model-settings-body {
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  touch-action: pan-y;
+  -webkit-overflow-scrolling: touch;
+  scroll-padding-block: 16px 20px;
+  padding: 4px 0 max(20px, env(safe-area-inset-bottom));
+}
+.model-settings-body :is(input, textarea, select, button) {
+  scroll-margin-block: 20px;
+}
+.model-settings-id,
+.model-settings-section {
+  display: grid;
+  gap: 8px;
+  padding: 12px 0;
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  border-radius: 0;
+  background: transparent;
+}
+.model-settings-id {
+  gap: 4px;
+}
+.model-settings-id b {
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+.model-settings-id code,
+.model-settings-section small {
+  overflow-wrap: anywhere;
+  color: var(--muted);
+  font-size: 12px;
+}
+.model-settings-id code {
+  font:
+    12px ui-monospace,
+    SFMono-Regular,
+    Menlo,
+    monospace;
+}
+.model-settings-section header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+.model-settings-section header > div {
+  min-width: 0;
+  display: grid;
+  gap: 4px;
+}
+.model-settings-section .field-label {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+}
+.model-settings-section input {
+  width: 100%;
+  min-width: 0;
+  min-height: 44px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  outline: 0;
+  padding: 9px 10px;
+  background: var(--bg);
+  color: var(--fg);
+  font-size: 16px;
+}
+.model-settings-section input:focus {
+  border-color: var(--accent);
+}
+.model-settings-reset {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  min-height: 32px;
+  padding: 4px 8px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--muted);
+  font-size: 11px;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+.model-settings-reset:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+.model-settings-levels,
+.model-settings .config-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+.model-settings .config-pills {
+  margin-bottom: 0;
+}
+.model-settings .config-pills button {
+  min-height: 38px;
+  padding: 7px 10px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+.model-settings-body > .endpoint-save {
+  flex: none;
+  width: 100%;
+  min-height: 46px;
+  border-radius: 10px;
+  font-size: 14px;
+  font-weight: 650;
+}
+.model-row-actions {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+}
+.model-settings-button {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  min-height: 36px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  color: var(--fg);
+  background: var(--surface);
+  cursor: pointer;
+  touch-action: manipulation;
+}
+.model-settings-list {
+  display: grid;
+  gap: 8px;
+  margin-top: 4px;
+}
+.model-settings-list > header {
+  display: grid;
+  gap: 2px;
+}
+.model-settings-list > header small {
+  color: var(--muted);
+  font-size: 11px;
+}
+.model-settings-entry {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
+  color: var(--fg);
+  text-align: left;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+.model-settings-entry > span {
+  min-width: 0;
+  display: grid;
+  gap: 3px;
+}
+.model-settings-entry b,
+.model-settings-entry code {
+  overflow-wrap: anywhere;
+}
+.model-settings-entry code {
+  color: var(--muted);
+  font:
+    11px ui-monospace,
+    monospace;
+}
+.model-settings-entry > svg {
+  color: var(--muted);
+}
+.config-warning {
+  padding: 9px 11px;
+  border: 1px solid color-mix(in srgb, var(--danger) 45%, transparent);
+  border-radius: 9px;
+  color: var(--fg);
+  background: color-mix(in srgb, var(--danger) 12%, transparent);
+}
 .picker-body .model-search {
   width: 100%;
 }
@@ -3627,9 +3832,40 @@ span.file-glyph.file {
   background: var(--bg);
   transform: translateY(100%);
 }
+.sheet.config.picker.subagent-models .subagent-view {
+  min-height: 0;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  overflow: hidden;
+  overscroll-behavior: contain;
+  touch-action: pan-y;
+}
+.subagent-view > .picker-body {
+  min-height: 0;
+  overflow: hidden;
+  touch-action: pan-y;
+}
+.subagent-view .model-list {
+  min-height: 0;
+  touch-action: pan-y;
+  -webkit-overflow-scrolling: touch;
+}
+.subagent-main {
+  min-height: 0;
+  display: grid;
+  grid-template-rows: minmax(0, 1fr) auto;
+  overflow: hidden;
+  touch-action: pan-y;
+}
 .subagent-models-body {
+  min-height: 0;
   gap: 12px;
-  overflow: auto;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  touch-action: pan-y;
+  -webkit-overflow-scrolling: touch;
+  padding-bottom: 4px;
 }
 .subagent-profile {
   display: grid;
@@ -3669,6 +3905,7 @@ span.file-glyph.file {
   gap: 8px;
   margin-top: 12px;
   padding-top: 12px;
+  padding-bottom: max(12px, env(safe-area-inset-bottom));
   border-top: 1px solid var(--line);
 }
 .subagent-actions button {

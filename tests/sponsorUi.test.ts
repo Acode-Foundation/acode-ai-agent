@@ -448,7 +448,7 @@ test("the composer reports draft presence for text and attachment-only drafts", 
   act(() =>
     render(
       h(Composer, {
-        ref,
+        handleRef: ref,
         controller: {} as import("../src/app/agentController").AgentController,
         running: false,
         disabled: false,

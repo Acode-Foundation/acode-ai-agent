@@ -35,15 +35,19 @@ import { ProviderRegistry } from "../providers/providerRegistry";
 import { AgentSession, type RevertResult } from "../session/agentSession";
 import { pickGlobalSkillsFolder } from "../session/workspaceResources";
 import {
+  assertValidModelOverride,
   finalizeCustomEndpoint,
   normalizeOpenAIBaseUrl,
+  parseCustomModelOverrides,
   probeOpenAIModels,
   upsertCustomEndpoint,
   type CustomEndpoint,
   type CustomEndpointDraft,
+  type CustomModelOverride,
+  type CustomModelOverrides,
 } from "../providers/customEndpoints";
 import { sanitizeModelId } from "../providers/customModels";
-import { clampThinkingLevel } from "../providers/thinkingLevels";
+import { isThinkingLevelSupported, resolveThinkingSelection } from "../providers/thinkingLevels";
 import { AcodeWorkspace } from "../workspace/acodeWorkspace";
 import { searchWorkspaceFiles, type MentionFile } from "../workspace/fileMentions";
 import { getAvailableWorkspaces, subscribeToSidebarFolders } from "../workspace/sidebarFolders";
@@ -195,9 +199,11 @@ export class AgentController {
       !availableModels.some((model) => model.id === this.settings.value.modelId)
     ) {
       const model = preferredModel(this.settings.value.providerId, availableModels);
+      const thinking = resolveThinkingSelection(model, this.settings.value.thinkingLevel);
+      this.#state.modelNotice = thinking.kind === "ok" ? undefined : thinking.notice;
       this.settings.update({
         modelId: model.id,
-        thinkingLevel: clampThinkingLevel(model, this.settings.value.thinkingLevel),
+        thinkingLevel: thinking.level,
       });
     }
     const workspaces = this.workspaces;
@@ -235,7 +241,16 @@ export class AgentController {
     if (this.settings.value.blockImages && attached.length)
       throw new Error("Images are blocked in Pi settings.");
     if (!prompt && !attached.length) return;
-    const { providerId } = session.model;
+    const { providerId, modelId, thinkingLevel } = session.model;
+    const activeModel = this.providers.resolveModel(providerId, modelId);
+    if (!isThinkingLevelSupported(activeModel, thinkingLevel)) {
+      const resolution = resolveThinkingSelection(activeModel, thinkingLevel);
+      throw new Error(
+        resolution.kind === "ok"
+          ? `Thinking level ${thinkingLevel} is not supported by ${activeModel.name}.`
+          : resolution.notice,
+      );
+    }
     if (!(await this.providers.models.checkAuth(providerId)))
       throw new Error(`Add a ${providerId} credential before sending a message.`);
     try {
@@ -613,6 +628,47 @@ export class AgentController {
     return { endpoint: saved, removedApiKey };
   }
 
+  /** Save one model's settings without changing the active provider or model. */
+  setModelOverride(
+    providerId: ProviderId,
+    modelId: string,
+    override: CustomModelOverride | undefined,
+  ): CustomEndpoint {
+    const endpoint = this.providers.customEndpoint(providerId);
+    if (!endpoint) throw new Error("That provider is not a custom endpoint.");
+    const id = sanitizeModelId(modelId);
+    if (!id) throw new Error("Enter a valid model id.");
+    const normalized = parseCustomModelOverrides({ [id]: override })[id];
+    if (normalized) assertValidModelOverride(normalized);
+    const modelOverrides: CustomModelOverrides = {
+      ...endpoint.modelOverrides,
+    };
+    if (normalized) modelOverrides[id] = normalized;
+    else delete modelOverrides[id];
+    const nextEndpoint: CustomEndpoint = {
+      ...endpoint,
+      ...(Object.keys(modelOverrides).length ? { modelOverrides } : {}),
+    };
+    if (!Object.keys(modelOverrides).length) delete nextEndpoint.modelOverrides;
+    this.settings.update({
+      customEndpoints: this.settings.value.customEndpoints.map((item) =>
+        item.id === providerId ? nextEndpoint : item,
+      ),
+    });
+    const current = this.#model();
+    if (current.providerId === providerId) {
+      const model = this.providers.resolveModel(providerId, current.modelId);
+      const thinking = resolveThinkingSelection(model, current.thinkingLevel);
+      this.#state.model = model;
+      this.#state.modelNotice = thinking.kind === "ok" ? undefined : thinking.notice;
+      if (thinking.level !== current.thinkingLevel)
+        this.#chooseModel({ thinkingLevel: thinking.level });
+      this.#state.models = this.providers.getModels(providerId);
+      this.#emit();
+    }
+    return nextEndpoint;
+  }
+
   async probeCustomEndpointModels(
     baseUrl: string,
     apiKey?: string,
@@ -694,10 +750,11 @@ export class AgentController {
         ? models.find((model) => model.id === current.modelId)
         : undefined;
     const model = currentModel ?? preferredModel(providerId, models);
-    const thinkingLevel = clampThinkingLevel(model, current.thinkingLevel);
+    const thinking = resolveThinkingSelection(model, current.thinkingLevel);
     this.#state.models = models;
     this.#state.model = model;
-    this.#chooseModel({ providerId, modelId: model.id, thinkingLevel });
+    this.#state.modelNotice = thinking.kind === "ok" ? undefined : thinking.notice;
+    this.#chooseModel({ providerId, modelId: model.id, thinkingLevel: thinking.level });
     this.#emit();
     void this.#refreshProviderModel(providerId, model.id);
   }
@@ -705,10 +762,12 @@ export class AgentController {
   selectModel(modelId: string): void {
     const { providerId, thinkingLevel } = this.#model();
     const model = this.providers.resolveModel(providerId, modelId);
+    const thinking = resolveThinkingSelection(model, thinkingLevel);
     this.#state.model = model;
+    this.#state.modelNotice = thinking.kind === "ok" ? undefined : thinking.notice;
     this.#chooseModel({
       modelId: model.id,
-      thinkingLevel: clampThinkingLevel(model, thinkingLevel),
+      thinkingLevel: thinking.level,
     });
     this.#refreshModels();
     void this.#refreshProviderModel(providerId, model.id);
@@ -727,8 +786,10 @@ export class AgentController {
         },
       });
     const model = this.providers.resolveModel(providerId, id);
+    const thinking = resolveThinkingSelection(model, this.#model().thinkingLevel);
     this.#state.model = model;
-    this.#chooseModel({ modelId: id });
+    this.#state.modelNotice = thinking.kind === "ok" ? undefined : thinking.notice;
+    this.#chooseModel({ modelId: id, thinkingLevel: thinking.level });
     this.#refreshModels();
     void this.#refreshProviderModel(providerId, model.id);
   }
@@ -763,7 +824,13 @@ export class AgentController {
   }
 
   setThinkingLevel(level: AgentSettings["thinkingLevel"]): void {
+    const { providerId, modelId } = this.#model();
+    const model = this.providers.resolveModel(providerId, modelId);
+    if (!isThinkingLevelSupported(model, level))
+      throw new Error(`Thinking level ${level} is not supported by ${model.name || model.id}.`);
+    this.#state.modelNotice = undefined;
     this.#chooseModel({ thinkingLevel: level });
+    this.#emit();
   }
 
   async refreshModels(force = false): Promise<void> {
@@ -1102,9 +1169,10 @@ export class AgentController {
       current.modelId !== modelId
     )
       return;
-    const thinkingLevel = clampThinkingLevel(model, current.thinkingLevel);
-    if (model.id !== current.modelId || thinkingLevel !== current.thinkingLevel)
-      this.#chooseModel({ modelId: model.id, thinkingLevel });
+    const thinking = resolveThinkingSelection(model, current.thinkingLevel);
+    this.#state.modelNotice = thinking.kind === "ok" ? undefined : thinking.notice;
+    if (model.id !== current.modelId || thinking.level !== current.thinkingLevel)
+      this.#chooseModel({ modelId: model.id, thinkingLevel: thinking.level });
     this.#state.model = model;
     this.#refreshModels();
   }

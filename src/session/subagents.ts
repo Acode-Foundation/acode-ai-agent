@@ -93,6 +93,9 @@ export type SubagentModelResolution = {
   providerId: string;
   modelId: string;
   thinkingLevel: ModelThinkingLevel;
+  /** Set when a sole supported level was selected instead of a stale configured level. */
+  thinkingNotice?: string;
+  supportsTools?: boolean;
 };
 
 /** What the running call reports so the UI can follow the child. */
@@ -103,6 +106,7 @@ export type SubagentDetails = {
   providerId?: string;
   modelId?: string;
   thinkingLevel?: ModelThinkingLevel;
+  thinkingNotice?: string;
 };
 
 /**
@@ -170,6 +174,7 @@ export function createSubagentTool(
             ? {
                 model: { provider: resolvedModel.providerId, modelId: resolvedModel.modelId },
                 thinkingLevel: resolvedModel.thinkingLevel,
+                modelTools: resolvedModel.supportsTools === false ? [] : null,
               }
             : {}),
           tools: tools().filter((tool) => profile.tools(tool.name)),
@@ -186,6 +191,9 @@ export function createSubagentTool(
               providerId: resolvedModel.providerId,
               modelId: resolvedModel.modelId,
               thinkingLevel: resolvedModel.thinkingLevel,
+              ...(resolvedModel.thinkingNotice
+                ? { thinkingNotice: resolvedModel.thinkingNotice }
+                : {}),
             }
           : {}),
       };

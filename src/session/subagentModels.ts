@@ -1,7 +1,8 @@
 import type { ModelThinkingLevel } from "@earendil-works/pi-ai";
-import { clampThinkingLevel } from "@earendil-works/pi-ai";
 import type { ModelSelection, SubagentModelConfig } from "../core/types";
+import { modelAllowsTools } from "../providers/customEndpoints";
 import type { ProviderRegistry } from "../providers/providerRegistry";
+import { resolveThinkingSelection, thinkingLevelLabel } from "../providers/thinkingLevels";
 import type { SubagentModelResolution } from "./subagents";
 
 /**
@@ -15,10 +16,21 @@ export function resolveSubagentModel(
 ): SubagentModelResolution | undefined {
   if (!config) return undefined;
   const model = providers.resolveModelStrict(config.providerId, config.modelId);
+  const explicit = config.thinkingLevel !== undefined;
   const requested = config.thinkingLevel ?? (parent.thinkingLevel as ModelThinkingLevel);
+  const resolution = resolveThinkingSelection(model, requested, { allowAutoSole: explicit });
+  if (resolution.kind === "needs-selection") {
+    throw new Error(
+      explicit
+        ? resolution.notice
+        : `Inherited thinking level ${thinkingLevelLabel(requested)} is not supported by ${model.name || model.id}. Choose a supported thinking level for this subagent model: ${resolution.supported.map(thinkingLevelLabel).join(", ")}.`,
+    );
+  }
   return {
     providerId: model.provider,
     modelId: model.id,
-    thinkingLevel: clampThinkingLevel(model, requested),
+    thinkingLevel: resolution.level,
+    ...(resolution.kind === "auto" ? { thinkingNotice: resolution.notice } : {}),
+    supportsTools: modelAllowsTools(model),
   };
 }

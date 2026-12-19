@@ -10,6 +10,7 @@ import {
   Pencil,
   Plus,
   RotateCcw,
+  Settings as SettingsIcon,
   Trash2,
   X,
 } from "lucide-preact";
@@ -30,10 +31,25 @@ import type {
   SubagentProfileId,
   WorkspaceInfo,
 } from "../core/types";
-import { isLoopbackUrl, type CustomEndpoint } from "../providers/customEndpoints";
+import {
+  modelAllowsTools,
+  parseCustomModelOverrides,
+  parseModelIdList,
+  isLoopbackUrl,
+  type CustomEndpoint,
+  type CustomModelOverride,
+  type CustomModelOverrides,
+} from "../providers/customEndpoints";
 import { sanitizeModelId } from "../providers/customModels";
 import { providerDescriptors } from "../providers/providerRegistry";
-import { thinkingLevelsFor } from "../providers/thinkingLevels";
+import {
+  isThinkingLevelSupported,
+  resolveThinkingSelection,
+  supportedThinkingLevelsFor,
+  thinkingLevelLabel,
+  thinkingLevelsFor,
+} from "../providers/thinkingLevels";
+import { ModelSettingsSheet } from "./ModelSettingsSheet";
 import { backActionId, useBackAction } from "./actionStack";
 import { Collapse } from "./Collapse";
 import { Combobox } from "./Combobox";
@@ -736,8 +752,18 @@ export function App({ controller, isTabActive, onActiveChatChange, inbox }: Prop
           <SponsoredCard placement={sponsor.placement} budget={controller.sponsorBudget} />
         )}
         {sponsor.showOptIn && <SponsorOptIn cardRef={sponsor.optInRef} />}
+        {state.modelNotice && (
+          <p class="model-notice" role="status">
+            {state.modelNotice}
+          </p>
+        )}
+        {state.model && !modelAllowsTools(state.model) && (
+          <p class="model-notice" role="status">
+            Tool calling is disabled for {state.model.name}. Tools are not offered to this model.
+          </p>
+        )}
         <Composer
-          ref={composerRef}
+          handleRef={composerRef}
           controller={controller}
           running={running}
           editing={editing ? { onCancel: cancelEdit } : undefined}
@@ -1784,6 +1810,7 @@ function SubagentModelsSheet({
   const [models, setModels] = useState<Model<any>[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
+  const [editingModel, setEditingModel] = useState<{ providerId: ProviderId; modelId: string }>();
   const providers = providerDescriptors(state.settings.customEndpoints);
   const parentProvider = providers.find((item) => item.id === state.settings.providerId);
   const parentModelName = state.model?.name ?? state.settings.modelId;
@@ -1791,7 +1818,11 @@ function SubagentModelsSheet({
     setError("");
     setView(view.name === "model" ? { name: "provider", profile: view.profile } : { name: "main" });
   };
-  useBackAction(backActionId("subagent-models"), view.name === "main" ? onClose : back);
+  useBackAction(
+    backActionId("subagent-models"),
+    view.name === "main" ? onClose : back,
+    !editingModel,
+  );
   useEffect(() => {
     if (view.name !== "model") return;
     let cancelled = false;
@@ -1831,174 +1862,319 @@ function SubagentModelsSheet({
     setError("");
     setView({ name: "main" });
   };
+  const profileStatus = (profile: SubagentProfileId) => {
+    const info = SUBAGENT_PROFILE_INFO[profile];
+    const config = draft[profile];
+    const provider = config ? providers.find((item) => item.id === config.providerId) : undefined;
+    const endpoint = config
+      ? state.settings.customEndpoints.find((item) => item.id === config.providerId)
+      : undefined;
+    let model: Model<any> | undefined;
+    if (config) {
+      try {
+        model = controller.providers.resolveModelStrict(config.providerId, config.modelId);
+      } catch {
+        model = undefined;
+      }
+    }
+    const levels = supportedThinkingLevelsFor(model);
+    const override = config && endpoint ? endpoint.modelOverrides?.[config.modelId] : undefined;
+    const modelName =
+      override?.displayName ?? model?.name ?? config?.modelId ?? "Same as main model";
+    let thinking: ReturnType<typeof resolveThinkingSelection> | undefined;
+    let thinkingValue = config?.thinkingLevel ?? "inherit";
+    let thinkingNotice: string | undefined;
+    let thinkingError: string | undefined;
+    if (config && model) {
+      const explicit = config.thinkingLevel !== undefined;
+      const requested = config.thinkingLevel ?? state.settings.thinkingLevel;
+      thinking = resolveThinkingSelection(model, requested, { allowAutoSole: explicit });
+      if (thinking.kind === "auto") {
+        thinkingValue = thinking.level;
+        thinkingNotice = thinking.notice;
+      } else if (thinking.kind === "needs-selection") {
+        thinkingValue = config.thinkingLevel ?? "inherit";
+        thinkingError = explicit
+          ? thinking.notice
+          : `Inherited thinking level ${thinkingLevelLabel(requested)} is not supported by ${modelName}. Choose a supported thinking level for this subagent model: ${thinking.supported.map(thinkingLevelLabel).join(", ")}.`;
+      }
+    }
+    const toolsDisabled = Boolean(model && !modelAllowsTools(model));
+    return {
+      profile,
+      info,
+      config,
+      provider,
+      model,
+      modelName,
+      levels,
+      thinking,
+      thinkingValue,
+      thinkingNotice,
+      thinkingError,
+      toolsDisabled,
+    };
+  };
+  const profiles = Object.keys(SUBAGENT_PROFILE_INFO) as SubagentProfileId[];
+  const statuses = profiles.map(profileStatus);
+  const saveBlocked = statuses.some((status) => Boolean(status.thinkingError));
+  const hasInherited = statuses.some((status) => !status.config);
   const save = () => {
-    controller.settings.update({ subagentModels: draft });
+    if (saveBlocked) return;
+    const next: SubagentModelSettings = {};
+    for (const status of statuses) {
+      if (!status.config) continue;
+      next[status.profile] =
+        status.thinking?.kind === "auto"
+          ? { ...status.config, thinkingLevel: status.thinking.level }
+          : { ...status.config };
+    }
+    controller.settings.update({ subagentModels: next });
     onClose();
   };
+  const editingTarget = editingModel
+    ? {
+        providerId: editingModel.providerId,
+        modelId: editingModel.modelId,
+        endpoint: state.settings.customEndpoints.find(
+          (item) => item.id === editingModel.providerId,
+        ),
+      }
+    : undefined;
   return (
-    <Sheet class="config picker subagent-models" onClose={onClose}>
-      {(close) => (
-        <>
-          <div class="sheet-view">
-            <header class={`sheet-header${view.name === "main" ? "" : " with-back"}`}>
-              {view.name !== "main" && (
-                <button type="button" class="sheet-back" onClick={back} aria-label="Back">
-                  <ChevronLeft size={20} strokeWidth={2} />
-                </button>
-              )}
-              <h2>
-                {view.name === "main"
-                  ? "Subagent models"
-                  : view.name === "provider"
-                    ? `Provider · ${SUBAGENT_PROFILE_INFO[view.profile].name}`
-                    : `Model · ${SUBAGENT_PROFILE_INFO[view.profile].name}`}
-              </h2>
-            </header>
-            {view.name === "main" ? (
-              <>
-                <div class="picker-body subagent-models-body">
-                  <p class="custom-model-hint">
-                    Defaults to the main model. Custom choices apply only to newly created
-                    subagents; running or resumed subagents keep their model.
-                  </p>
-                  {(Object.keys(SUBAGENT_PROFILE_INFO) as SubagentProfileId[]).map((profile) => {
-                    const info = SUBAGENT_PROFILE_INFO[profile];
-                    const config = draft[profile];
-                    const provider = config
-                      ? providers.find((item) => item.id === config.providerId)
-                      : undefined;
-                    let model: Model<any> | undefined;
-                    if (config) {
-                      try {
-                        model = controller.providers.resolveModelStrict(
-                          config.providerId,
-                          config.modelId,
-                        );
-                      } catch {
-                        model = undefined;
-                      }
-                    }
-                    const modelName = model?.name ?? config?.modelId ?? "Same as main model";
-                    const levels = model ? thinkingLevelsFor(model) : [];
-                    return (
-                      <section class="subagent-profile" key={profile}>
-                        <header>
-                          <b>{info.name}</b>
-                          <small>{info.hint}</small>
-                        </header>
-                        <button
-                          class="config-nav"
-                          type="button"
-                          onClick={() => setView({ name: "provider", profile })}
-                        >
-                          <div>
-                            <b>Model</b>
-                            <small>
-                              {config
-                                ? `${provider?.name ?? config.providerId} · ${config.modelId}`
-                                : `${parentProvider?.name ?? state.settings.providerId} · ${parentModelName}`}
-                            </small>
-                          </div>
-                          <span class="config-nav-value">{modelName}</span>
-                          <ChevronRight size={18} strokeWidth={2} aria-hidden="true" />
-                        </button>
-                        {config && levels.length > 0 && (
-                          <SettingsSelect
-                            label="Thinking"
-                            hint="Unset follows the main conversation's level"
-                            value={config.thinkingLevel ?? "inherit"}
-                            options={[
-                              { value: "inherit", label: "Same as main model" },
-                              ...levels.map((level) => ({
-                                value: level.id,
-                                label: level.label,
-                              })),
-                            ]}
-                            onChange={(value) =>
-                              setProfile(profile, {
-                                ...config,
-                                thinkingLevel:
-                                  value === "inherit"
-                                    ? undefined
-                                    : (value as SubagentModelConfig["thinkingLevel"]),
-                              })
-                            }
-                          />
-                        )}
-                        {config && (
-                          <button
-                            class="text-button subagent-reset"
-                            type="button"
-                            onClick={() => setProfile(profile, undefined)}
-                          >
-                            Use main model
-                          </button>
-                        )}
-                      </section>
-                    );
-                  })}
-                </div>
-                <div class="subagent-actions">
-                  <button class="endpoint-remove" type="button" onClick={close}>
-                    Cancel
+    <>
+      <Sheet class="config picker subagent-models" onClose={onClose}>
+        {(close) => (
+          <>
+            <div class="sheet-view subagent-view">
+              <header class={`sheet-header${view.name === "main" ? "" : " with-back"}`}>
+                {view.name !== "main" && (
+                  <button type="button" class="sheet-back" onClick={back} aria-label="Back">
+                    <ChevronLeft size={20} strokeWidth={2} />
                   </button>
-                  <button class="endpoint-save" type="button" onClick={save}>
-                    Save
-                  </button>
-                </div>
-              </>
-            ) : view.name === "provider" ? (
-              <div class="picker-body">
-                <ProviderPicker
-                  state={state}
-                  selectedProviderId={draft[view.profile]?.providerId}
-                  error=""
-                  onPick={(providerId) => {
-                    setError("");
-                    setView({ name: "model", profile: view.profile, providerId });
-                  }}
-                />
-              </div>
-            ) : (
-              <div class="picker-body">
-                {error && <p class="custom-model-error">{error}</p>}
-                {loading ? (
-                  <p class="custom-model-hint">Loading models…</p>
-                ) : (
-                  <SubagentModelPicker
-                    providerId={view.providerId}
-                    models={models}
-                    selectedModelId={draft[view.profile]?.modelId}
-                    onPick={(modelId) => chooseModel(view.profile, view.providerId, modelId)}
-                  />
                 )}
-              </div>
-            )}
-          </div>
-        </>
+                <h2>
+                  {view.name === "main"
+                    ? "Subagent models"
+                    : view.name === "provider"
+                      ? `Provider · ${SUBAGENT_PROFILE_INFO[view.profile].name}`
+                      : `Model · ${SUBAGENT_PROFILE_INFO[view.profile].name}`}
+                </h2>
+              </header>
+              {view.name === "main" ? (
+                <div class="subagent-main">
+                  <div class="picker-body subagent-models-body">
+                    <p class="custom-model-hint">
+                      Defaults to the main model. Custom choices apply only to newly created
+                      subagents; running or resumed subagents keep their model.
+                    </p>
+                    {hasInherited && state.model && !modelAllowsTools(state.model) && (
+                      <p class="custom-model-warning config-warning" role="alert">
+                        Tool calling is disabled for {state.model.name}. Subagents inheriting the
+                        main model will run without tools.
+                      </p>
+                    )}
+                    {statuses.map((status) => {
+                      const {
+                        profile,
+                        info,
+                        config,
+                        provider,
+                        model,
+                        modelName,
+                        levels,
+                        thinkingValue,
+                        thinkingNotice,
+                        thinkingError,
+                        toolsDisabled,
+                      } = status;
+                      const staleLevel =
+                        thinkingError &&
+                        config?.thinkingLevel &&
+                        !levels.some((level) => level.id === config.thinkingLevel)
+                          ? config.thinkingLevel
+                          : undefined;
+                      return (
+                        <section class="subagent-profile" key={profile}>
+                          <header>
+                            <b>{info.name}</b>
+                            <small>{info.hint}</small>
+                          </header>
+                          <button
+                            class="config-nav"
+                            type="button"
+                            onClick={() => setView({ name: "provider", profile })}
+                          >
+                            <div>
+                              <b>Model</b>
+                              <small>
+                                {config
+                                  ? `${provider?.name ?? config.providerId} · ${config.modelId}`
+                                  : `${parentProvider?.name ?? state.settings.providerId} · ${parentModelName}`}
+                              </small>
+                            </div>
+                            <span class="config-nav-value">{modelName}</span>
+                            <ChevronRight size={18} strokeWidth={2} aria-hidden="true" />
+                          </button>
+                          {config && model && levels.length > 0 && (
+                            <SettingsSelect
+                              label="Thinking"
+                              hint="Unset follows the main conversation's level"
+                              value={thinkingValue}
+                              options={[
+                                { value: "inherit", label: "Same as main model" },
+                                ...(staleLevel
+                                  ? [
+                                      {
+                                        value: staleLevel,
+                                        label: `${thinkingLevelLabel(staleLevel)} (not supported)`,
+                                      },
+                                    ]
+                                  : []),
+                                ...levels.map((level) => ({
+                                  value: level.id,
+                                  label: level.label,
+                                })),
+                              ]}
+                              onChange={(value) =>
+                                setProfile(profile, {
+                                  ...config,
+                                  thinkingLevel:
+                                    value === "inherit"
+                                      ? undefined
+                                      : (value as SubagentModelConfig["thinkingLevel"]),
+                                })
+                              }
+                            />
+                          )}
+                          {thinkingNotice && (
+                            <p class="custom-model-warning config-warning" role="status">
+                              {thinkingNotice}
+                            </p>
+                          )}
+                          {thinkingError && (
+                            <p class="custom-model-error" role="alert">
+                              {thinkingError}
+                            </p>
+                          )}
+                          {toolsDisabled && (
+                            <p class="custom-model-warning config-warning" role="alert">
+                              Tool calling is disabled for {modelName}. This subagent will run
+                              without tools.
+                            </p>
+                          )}
+                          {config && (
+                            <button
+                              class="text-button subagent-reset"
+                              type="button"
+                              onClick={() => setProfile(profile, undefined)}
+                            >
+                              Use main model
+                            </button>
+                          )}
+                        </section>
+                      );
+                    })}
+                  </div>
+                  <div class="subagent-actions">
+                    <button class="endpoint-remove" type="button" onClick={close}>
+                      Cancel
+                    </button>
+                    <button
+                      class="endpoint-save"
+                      type="button"
+                      disabled={saveBlocked}
+                      onClick={save}
+                    >
+                      Save
+                    </button>
+                  </div>
+                </div>
+              ) : view.name === "provider" ? (
+                <div class="picker-body">
+                  <ProviderPicker
+                    state={state}
+                    selectedProviderId={draft[view.profile]?.providerId}
+                    error=""
+                    onPick={(providerId) => {
+                      setError("");
+                      setView({ name: "model", profile: view.profile, providerId });
+                    }}
+                  />
+                </div>
+              ) : (
+                <div class="picker-body">
+                  {error && <p class="custom-model-error">{error}</p>}
+                  {loading ? (
+                    <p class="custom-model-hint">Loading models…</p>
+                  ) : (
+                    <SubagentModelPicker
+                      providerId={view.providerId}
+                      endpoint={state.settings.customEndpoints.find(
+                        (item) => item.id === view.providerId,
+                      )}
+                      models={models}
+                      selectedModelId={draft[view.profile]?.modelId}
+                      onPick={(modelId) => chooseModel(view.profile, view.providerId, modelId)}
+                      onEditModel={(modelId) =>
+                        setEditingModel({ providerId: view.providerId, modelId })
+                      }
+                    />
+                  )}
+                </div>
+              )}
+            </div>
+          </>
+        )}
+      </Sheet>
+      {editingTarget?.endpoint && (
+        <ModelSettingsSheet
+          key={`${editingTarget.endpoint.id}:${editingTarget.modelId}`}
+          modelId={editingTarget.modelId}
+          override={editingTarget.endpoint.modelOverrides?.[editingTarget.modelId]}
+          endpointReasoning={editingTarget.endpoint.reasoning}
+          onSave={async (override) => {
+            const { providerId, modelId } = editingTarget;
+            controller.setModelOverride(providerId, modelId, override);
+            try {
+              await controller.refreshModels();
+              setModels(await controller.listProviderModels(providerId, false));
+              setError("");
+            } catch (caught) {
+              setError(caught instanceof Error ? caught.message : String(caught));
+            }
+            setEditingModel(undefined);
+          }}
+          onClose={() => setEditingModel(undefined)}
+        />
       )}
-    </Sheet>
+    </>
   );
 }
 
 function SubagentModelPicker({
   providerId,
+  endpoint,
   models,
   selectedModelId,
   onPick,
+  onEditModel,
 }: {
   providerId: ProviderId;
+  endpoint?: CustomEndpoint;
   models: Model<any>[];
   selectedModelId?: string;
   onPick: (modelId: string) => void;
+  onEditModel: (modelId: string) => void;
 }) {
   const [query, setQuery] = useState("");
   const filtered = useMemo(() => {
     const needle = query.trim().toLowerCase();
-    return models.filter(
-      (model) => !needle || `${model.name} ${model.id}`.toLowerCase().includes(needle),
-    );
-  }, [models, query]);
+    return models.filter((model) => {
+      const name = endpoint?.modelOverrides?.[model.id]?.displayName ?? model.name;
+      return !needle || `${name} ${model.name} ${model.id}`.toLowerCase().includes(needle);
+    });
+  }, [models, query, endpoint]);
   const pickCustom = () => {
     const id = sanitizeModelId(query);
     if (!id) return;
@@ -2032,23 +2208,43 @@ function SubagentModelPicker({
       </div>
       <p class="custom-model-hint">Choose a model, or enter its ID above.</p>
       <div class="model-list">
-        {filtered.map((model) => (
-          <div class={`model-row${selectedModelId === model.id ? " selected" : ""}`} key={model.id}>
-            <button type="button" onClick={() => onPick(model.id)}>
-              <span>
-                <b>{model.name}</b>
-                {model.name !== model.id && <code>{model.id}</code>}
-              </span>
-              <small>
-                {selectedModelId === model.id ? (
-                  <Check size={16} strokeWidth={2.2} aria-hidden="true" />
-                ) : (
-                  `${Math.round(model.contextWindow / 1000)}k`
-                )}
-              </small>
-            </button>
-          </div>
-        ))}
+        {filtered.map((model) => {
+          const override = endpoint?.modelOverrides?.[model.id];
+          const displayName = override?.displayName ?? model.name;
+          return (
+            <div
+              class={`model-row${selectedModelId === model.id ? " selected" : ""}`}
+              key={model.id}
+            >
+              <button type="button" onClick={() => onPick(model.id)}>
+                <span>
+                  <b>{displayName}</b>
+                  {displayName !== model.id && <code>{model.id}</code>}
+                </span>
+                <small>
+                  {selectedModelId === model.id ? (
+                    <Check size={16} strokeWidth={2.2} aria-hidden="true" />
+                  ) : (
+                    formatTokenCount(model.contextWindow)
+                  )}
+                </small>
+              </button>
+              {endpoint && (
+                <div class="model-row-actions">
+                  <button
+                    type="button"
+                    class="model-settings-button"
+                    aria-label={`Model settings for ${model.id}`}
+                    title="Model settings"
+                    onClick={() => onEditModel(model.id)}
+                  >
+                    <SettingsIcon size={15} strokeWidth={2} aria-hidden="true" />
+                  </button>
+                </div>
+              )}
+            </div>
+          );
+        })}
         {filtered.length === 0 && query.trim() && customValid && (
           <button class="use-query" type="button" onClick={pickCustom}>
             Use “{query.trim()}”
@@ -2225,6 +2421,18 @@ function ConfigSheet({
   const providers = providerDescriptors(state.settings.customEndpoints);
   const provider = providers.find((item) => item.id === state.settings.providerId);
   const effortLevels = thinkingLevelsFor(state.model);
+  const thinkingStale = Boolean(
+    state.model && !isThinkingLevelSupported(state.model, state.settings.thinkingLevel),
+  );
+  const thinkingResolution =
+    state.model && thinkingStale
+      ? resolveThinkingSelection(state.model, state.settings.thinkingLevel)
+      : undefined;
+  const thinkingNotice =
+    thinkingResolution && thinkingResolution.kind !== "ok"
+      ? thinkingResolution.notice
+      : state.modelNotice;
+  const modelToolsOff = Boolean(state.model && !modelAllowsTools(state.model));
   const modelId = state.model?.id ?? state.settings.modelId;
   const modelName = state.model?.name ?? "Choose model";
   useEffect(() => {
@@ -2322,6 +2530,16 @@ function ConfigSheet({
                 <header class="sheet-header">
                   <h2>Session</h2>
                 </header>
+                {thinkingNotice && (
+                  <p class="custom-model-error config-warning" role="alert">
+                    {thinkingNotice}
+                  </p>
+                )}
+                {modelToolsOff && (
+                  <p class="custom-model-error config-warning" role="alert">
+                    Tool calling is disabled for this model. No tools are offered in requests.
+                  </p>
+                )}
                 <div class="config-row">
                   <div>
                     <b>Permission</b>
@@ -2404,7 +2622,7 @@ function ConfigSheet({
                 <button type="button" class="config-nav" onClick={() => go("models")}>
                   <div>
                     <b>Model</b>
-                    {modelName !== modelId && <small>{modelId}</small>}
+                    <small>{modelId}</small>
                   </div>
                   <span class="config-nav-value">{modelName}</span>
                   <ChevronRight size={18} strokeWidth={2} aria-hidden="true" />
@@ -2525,6 +2743,10 @@ function EndpointForm({
   const [models, setModels] = useState(
     [...new Set([...(endpoint?.models ?? []), ...extraIds])].join("\n"),
   );
+  const [modelOverrides, setModelOverrides] = useState<CustomModelOverrides>(() =>
+    parseCustomModelOverrides(endpoint?.modelOverrides),
+  );
+  const [editingModel, setEditingModel] = useState<string>();
   const [busy, setBusy] = useState<"save" | "probe" | "remove" | "">("");
   const [error, setError] = useState("");
   const urlForHints = baseUrl.includes("://")
@@ -2547,6 +2769,7 @@ function EndpointForm({
           localCompat: true,
           vision: endpoint?.vision ?? false,
           reasoning: endpoint?.reasoning ?? false,
+          modelOverrides,
         },
         apiKey,
       )
@@ -2598,6 +2821,15 @@ function EndpointForm({
       })
       .finally(() => setBusy(""));
   };
+  const listedModels = parseModelIdList(models);
+  const configuredModels = [
+    ...new Set([
+      ...listedModels,
+      ...Object.keys(modelOverrides)
+        .map((id) => sanitizeModelId(id))
+        .filter((id): id is string => Boolean(id)),
+    ]),
+  ];
   return (
     <form
       class="endpoint-form"
@@ -2670,6 +2902,35 @@ function EndpointForm({
       >
         {busy === "probe" ? "Loading…" : "Load from /models"}
       </button>
+      <section class="model-settings-list">
+        <header>
+          <b>Per-model settings</b>
+          <small>
+            Optional context, output, thinking, vision, and tool overrides per model ID.
+          </small>
+        </header>
+        {configuredModels.length === 0 && (
+          <p class="custom-model-hint">Add a model ID above to configure it.</p>
+        )}
+        {configuredModels.map((id) => {
+          const override = modelOverrides[id];
+          return (
+            <button
+              type="button"
+              class="model-settings-entry"
+              key={id}
+              aria-label={`Model settings for ${id}`}
+              onClick={() => setEditingModel(id)}
+            >
+              <span>
+                <b>{override?.displayName || id}</b>
+                {override?.displayName && <code>{id}</code>}
+              </span>
+              <SettingsIcon size={17} strokeWidth={2} aria-hidden="true" />
+            </button>
+          );
+        })}
+      </section>
       {error && <p class="custom-model-error">{error}</p>}
       <div class="endpoint-actions">
         <button
@@ -2685,6 +2946,19 @@ function EndpointForm({
           </button>
         )}
       </div>
+      {editingModel && (
+        <ModelSettingsSheet
+          key={editingModel}
+          modelId={editingModel}
+          override={modelOverrides[editingModel]}
+          endpointReasoning={endpoint?.reasoning ?? false}
+          onSave={(override) => {
+            setModelOverrides((current) => updateModelOverride(current, editingModel, override));
+            setEditingModel(undefined);
+          }}
+          onClose={() => setEditingModel(undefined)}
+        />
+      )}
     </form>
   );
 }
@@ -2700,6 +2974,7 @@ function ModelPicker({
 }) {
   const [query, setQuery] = useState("");
   const [error, setError] = useState("");
+  const [editingModel, setEditingModel] = useState<string>();
   const customIds = state.settings.customModels[state.settings.providerId] ?? [];
   const endpoint = state.settings.customEndpoints.find(
     (item) => item.id === state.settings.providerId,
@@ -2795,22 +3070,37 @@ function ModelPicker({
                 <small>
                   {state.model?.id === model.id ? (
                     <Check size={16} strokeWidth={2.2} aria-hidden="true" />
-                  ) : custom ? (
+                  ) : custom && !endpoint ? (
                     "custom"
                   ) : (
-                    `${Math.round(model.contextWindow / 1000)}k`
+                    `${formatTokenCount(model.contextWindow)}`
                   )}
                 </small>
               </button>
-              {custom && (
-                <button
-                  type="button"
-                  class="model-remove"
-                  aria-label={`Remove ${model.id}`}
-                  onClick={() => controller.removeCustomModel(model.id)}
-                >
-                  <X size={14} strokeWidth={2} />
-                </button>
+              {(endpoint || custom) && (
+                <div class="model-row-actions">
+                  {endpoint && (
+                    <button
+                      type="button"
+                      class="model-settings-button"
+                      aria-label={`Model settings for ${model.id}`}
+                      title="Model settings"
+                      onClick={() => setEditingModel(model.id)}
+                    >
+                      <SettingsIcon size={15} strokeWidth={2} aria-hidden="true" />
+                    </button>
+                  )}
+                  {custom && (
+                    <button
+                      type="button"
+                      class="model-remove"
+                      aria-label={`Remove ${model.id}`}
+                      onClick={() => controller.removeCustomModel(model.id)}
+                    >
+                      <X size={14} strokeWidth={2} />
+                    </button>
+                  )}
+                </div>
               )}
             </div>
           );
@@ -2821,8 +3111,43 @@ function ModelPicker({
           </button>
         )}
       </div>
+      {endpoint && editingModel && (
+        <ModelSettingsSheet
+          key={`${endpoint.id}:${editingModel}`}
+          modelId={editingModel}
+          override={endpoint.modelOverrides?.[editingModel]}
+          endpointReasoning={endpoint.reasoning}
+          onSave={async (override) => {
+            controller.setModelOverride(endpoint.id, editingModel, override);
+            setEditingModel(undefined);
+            try {
+              await controller.refreshModels();
+            } catch (caught) {
+              setError(caught instanceof Error ? caught.message : String(caught));
+            }
+          }}
+          onClose={() => setEditingModel(undefined)}
+        />
+      )}
     </>
   );
+}
+
+function formatTokenCount(value: number): string {
+  if (value >= 1_000_000 && value % 1_000_000 === 0) return `${value / 1_000_000}M`;
+  if (value >= 1000 && value % 1000 === 0) return `${value / 1000}k`;
+  return String(value);
+}
+
+function updateModelOverride(
+  current: CustomModelOverrides,
+  modelId: string,
+  override: CustomModelOverride | undefined,
+): CustomModelOverrides {
+  const next = { ...current };
+  if (override) next[modelId] = override;
+  else delete next[modelId];
+  return next;
 }
 
 function CompactNotice({

@@ -56,6 +56,21 @@ export class SettingsStore {
       customEndpoints: this.#value.customEndpoints.map((endpoint) => ({
         ...endpoint,
         models: [...endpoint.models],
+        ...(endpoint.modelOverrides
+          ? {
+              modelOverrides: Object.fromEntries(
+                Object.entries(endpoint.modelOverrides).map(([id, override]) => [
+                  id,
+                  {
+                    ...override,
+                    ...(override.supportedThinkingLevels
+                      ? { supportedThinkingLevels: [...override.supportedThinkingLevels] }
+                      : {}),
+                  },
+                ]),
+              ),
+            }
+          : {}),
       })),
       subagentModels: Object.fromEntries(
         Object.entries(this.#value.subagentModels).map(([profile, config]) => [

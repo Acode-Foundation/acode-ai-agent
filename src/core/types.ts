@@ -28,7 +28,7 @@ export type SubagentProfileId = "explore" | "general";
 export type SubagentModelConfig = {
   providerId: ProviderId;
   modelId: string;
-  /** Unset keeps the parent conversation's thinking level, clamped to this model. */
+  /** Unset inherits the parent conversation's thinking level; unsupported values are errors. */
   thinkingLevel?: ModelThinkingLevel;
 };
 
@@ -219,6 +219,8 @@ export type PublicAgentState = {
   settings: AgentSettings;
   usage: { tokens: number; cost: number };
   contextTokens: number;
+  /** Explicit notice when a model choice changed or invalidated the selected thinking level. */
+  modelNotice?: string;
   error?: string;
   chats: ChatSummary[];
   commands: SlashCommand[];

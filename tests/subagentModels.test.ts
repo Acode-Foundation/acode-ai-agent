@@ -1,8 +1,9 @@
 import { fauxProvider } from "@earendil-works/pi-ai/providers/faux";
 import { expect, test } from "vitest";
 import { PortableCredentialStore } from "../src/platform/credentials";
+import { finalizeCustomEndpoint } from "../src/providers/customEndpoints";
 import { ProviderRegistry } from "../src/providers/providerRegistry";
-import { createSubagentTool } from "../src/session/subagents";
+import { createSubagentTool, type SubagentProfile } from "../src/session/subagents";
 import { resolveSubagentModel } from "../src/session/subagentModels";
 import { runTool } from "./toolHarness";
 
@@ -23,6 +24,7 @@ test("subagent model resolution keeps inheritance and clamps its thinking level"
     providerId: faux.provider.id,
     modelId: "reasoner",
     thinkingLevel: "low",
+    supportsTools: true,
   });
   expect(
     resolveSubagentModel(
@@ -34,6 +36,7 @@ test("subagent model resolution keeps inheritance and clamps its thinking level"
     providerId: faux.provider.id,
     modelId: "reasoner",
     thinkingLevel: "high",
+    supportsTools: true,
   });
 });
 
@@ -101,4 +104,185 @@ test("a replayed subagent call reuses its child without applying new model setti
     agent: "explore",
     task: "Continue the same task.",
   });
+});
+
+test("subagent model resolution reports tool-disabled overrides", () => {
+  const endpoint = finalizeCustomEndpoint(
+    {
+      name: "Worker",
+      baseUrl: "https://worker.example/v1",
+      models: "no-tools-model",
+      modelOverrides: {
+        "no-tools-model": { toolCalling: "disabled" },
+        "tools-model": { toolCalling: "enabled" },
+      },
+    },
+    [],
+  );
+  const registry = new ProviderRegistry(
+    new PortableCredentialStore(null),
+    undefined,
+    undefined,
+    () => [endpoint],
+  );
+  expect(
+    resolveSubagentModel(
+      { providerId: endpoint.id, modelId: "no-tools-model" },
+      { thinkingLevel: "medium" },
+      registry,
+    ),
+  ).toEqual({
+    providerId: endpoint.id,
+    modelId: "no-tools-model",
+    thinkingLevel: "medium",
+    supportsTools: false,
+  });
+  expect(
+    resolveSubagentModel(
+      { providerId: endpoint.id, modelId: "tools-model" },
+      { thinkingLevel: "medium" },
+      registry,
+    ),
+  ).toEqual({
+    providerId: endpoint.id,
+    modelId: "tools-model",
+    thinkingLevel: "medium",
+    supportsTools: true,
+  });
+});
+
+test("subagent model resolution rejects stale explicit and inherited thinking levels", () => {
+  const endpoint = finalizeCustomEndpoint(
+    {
+      name: "Worker",
+      baseUrl: "https://worker.example/v1",
+      models: "sparse-model\nsole-model",
+      modelOverrides: {
+        "sparse-model": { supportedThinkingLevels: ["low", "medium"] },
+        "sole-model": { supportedThinkingLevels: ["high"] },
+      },
+    },
+    [],
+  );
+  const registry = new ProviderRegistry(
+    new PortableCredentialStore(null),
+    undefined,
+    undefined,
+    () => [endpoint],
+  );
+  expect(() =>
+    resolveSubagentModel(
+      { providerId: endpoint.id, modelId: "sparse-model", thinkingLevel: "off" },
+      { thinkingLevel: "medium" },
+      registry,
+    ),
+  ).toThrow(
+    "Thinking level Off is not supported by sparse-model. Choose a supported level: Low, Med.",
+  );
+  expect(() =>
+    resolveSubagentModel(
+      { providerId: endpoint.id, modelId: "sparse-model" },
+      { thinkingLevel: "high" },
+      registry,
+    ),
+  ).toThrow(
+    "Inherited thinking level High is not supported by sparse-model. Choose a supported thinking level for this subagent model: Low, Med.",
+  );
+  const auto = resolveSubagentModel(
+    { providerId: endpoint.id, modelId: "sole-model", thinkingLevel: "off" },
+    { thinkingLevel: "medium" },
+    registry,
+  );
+  expect(auto).toMatchObject({
+    providerId: endpoint.id,
+    modelId: "sole-model",
+    thinkingLevel: "high",
+    supportsTools: true,
+  });
+  expect(auto?.thinkingNotice).toBe(
+    "Thinking level Off is not supported by sole-model. High is the only supported level, so it was selected.",
+  );
+  expect(() =>
+    resolveSubagentModel(
+      { providerId: endpoint.id, modelId: "sole-model" },
+      { thinkingLevel: "medium" },
+      registry,
+    ),
+  ).toThrow(
+    "Inherited thinking level Med is not supported by sole-model. Choose a supported thinking level for this subagent model: High.",
+  );
+});
+
+test("creating a subagent applies its configured tool support and thinking notice", async () => {
+  const resolutions: Record<string, ReturnType<typeof resolveSubagentModel>> = {
+    explore: {
+      providerId: "worker",
+      modelId: "no-tools-model",
+      thinkingLevel: "high",
+      supportsTools: false,
+      thinkingNotice: "Thinking level Off was replaced by High.",
+    },
+    general: {
+      providerId: "worker",
+      modelId: "tools-model",
+      thinkingLevel: "medium",
+      supportsTools: true,
+    },
+  };
+  const tool = createSubagentTool(
+    () => [],
+    (profile: SubagentProfile) => resolutions[profile],
+  );
+  const states: Array<Record<string, unknown>> = [];
+  let submitted = 0;
+  const tx = {
+    scanConversations: async () => ({ items: [] }),
+    createConversation: async () => ({ id: 42 }),
+    doc: async () => {
+      const state: Record<string, unknown> = {};
+      states.push(state);
+      return state;
+    },
+  };
+  for (const agent of ["explore", "general"] as const) {
+    const output = await runTool(
+      tool,
+      { task: "Do the task.", agent },
+      {
+        api: {
+          readSignal: async () => undefined,
+          commit: async (callback: (transaction: typeof tx) => Promise<number>) => callback(tx),
+          conversation: async () => ({
+            submit: async () => {
+              submitted += 1;
+            },
+          }),
+        } as never,
+      },
+    );
+    expect(output.isError).toBeUndefined();
+    expect(output.details).toMatchObject({ agent, conversationId: 42 });
+    if (agent === "explore")
+      expect(output.details).toHaveProperty(
+        "thinkingNotice",
+        "Thinking level Off was replaced by High.",
+      );
+    else expect(output.details).not.toHaveProperty("thinkingNotice");
+  }
+  expect(states).toEqual([
+    {
+      model: { provider: "worker", modelId: "no-tools-model" },
+      thinkingLevel: "high",
+      modelTools: [],
+      tools: [],
+      instructions: expect.any(String),
+    },
+    {
+      model: { provider: "worker", modelId: "tools-model" },
+      thinkingLevel: "medium",
+      tools: [],
+      instructions: expect.any(String),
+    },
+  ]);
+  expect(submitted).toBe(2);
 });

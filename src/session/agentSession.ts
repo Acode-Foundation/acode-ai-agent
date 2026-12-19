@@ -116,6 +116,7 @@ import {
   wrapUpReminder,
 } from "./subagents";
 import { resolveSubagentModel } from "./subagentModels";
+import { modelAllowsTools } from "../providers/customEndpoints";
 import { createSessionTools } from "./sessionTools";
 import { loadWorkspaceResources } from "./workspaceResources";
 
@@ -194,6 +195,8 @@ export class AgentSession {
   #codemodeInstalled = false;
   /** Installed tools the model loads with `tool_search` instead of seeing on every request. */
   #deferredTools: string[] = [];
+  /** Whether the active model is currently configured to receive tool definitions. */
+  #modelToolsAllowed?: boolean;
   #recovery?: RunRecovery;
   #runError?: string;
   #storage?: Storage;
@@ -358,12 +361,15 @@ export class AgentSession {
     const maxTurns = this.#settings().maxTurns || undefined;
     const autoCompaction = this.#meta.autoCompaction;
     const agent = await conversation.agent(context);
+    const resolved = this.#providers.resolveModel(providerId, modelId);
+    const toolsAllowed = modelAllowsTools(resolved);
     if (
       agent.model?.provider === providerId &&
       agent.model.modelId === modelId &&
       agent.thinkingLevel === thinkingLevel &&
       agent.maxTurns === maxTurns &&
-      agent.compaction?.enabled === autoCompaction
+      agent.compaction?.enabled === autoCompaction &&
+      this.#modelToolsAllowed === toolsAllowed
     )
       return;
     await conversation.configure(
@@ -372,9 +378,11 @@ export class AgentSession {
         thinkingLevel,
         maxTurns: maxTurns ?? null,
         compaction: autoCompaction === undefined ? null : { enabled: autoCompaction },
+        modelTools: toolsAllowed ? null : [],
       },
       context,
     );
+    this.#modelToolsAllowed = toolsAllowed;
   }
 
   /** Turn auto-compaction on or off for this chat; undefined follows Pi settings again. */

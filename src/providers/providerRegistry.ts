@@ -36,6 +36,7 @@ import type { ProviderId } from "../core/types";
 import { nativeFetch } from "../platform/nativeHttp";
 import { mergeCatalogOverlay } from "./catalogOverlay";
 import {
+  applyCustomEndpointModelOverride,
   createOpenAICompatibleProvider,
   customEndpointModel,
   type CustomEndpoint,
@@ -341,19 +342,37 @@ export class ProviderRegistry {
     let catalog = mergeCatalogOverlay(
       providerId,
       [...this.models.getModels(providerId)].filter((model) => model.input.includes("text")),
-    ).sort((left, right) => left.name.localeCompare(right.name));
+    );
     const available = this.#availableModelIds.get(providerId);
     if ((providerId === "openai-codex" || providerId === "chatgpt") && available?.size) {
       const known = new Map(catalog.map((model) => [model.id, model]));
       catalog = [...available].map((id) => known.get(id) ?? createCustomModel(providerId, id));
     }
     const endpoint = this.customEndpoint(providerId);
-    const template = endpoint
-      ? customEndpointModel(endpoint, endpoint.models[0] ?? "custom")
-      : undefined;
-    return mergeCustomModels(catalog, providerId, this.#customModels()[providerId] ?? [], template)
-      .map((model) => this.#overrides.get(`${providerId}:${model.id}`) ?? model)
-      .filter((model) => !available || available.has(model.id));
+    const customIds = this.#customModels()[providerId] ?? [];
+    let models: Model<any>[];
+    if (endpoint) {
+      // Manual ids get endpoint defaults, never another model's per-model settings.
+      const template = { ...endpoint, modelOverrides: undefined };
+      const seen = new Set(catalog.map((model) => model.id));
+      const extras: Model<any>[] = [];
+      for (const id of customIds) {
+        const safe = sanitizeModelId(id);
+        if (!safe || seen.has(safe)) continue;
+        seen.add(safe);
+        extras.push(customEndpointModel(template, safe));
+      }
+      models = [...extras, ...catalog].map((model) =>
+        applyCustomEndpointModelOverride(endpoint, model as Model<"openai-completions">),
+      );
+    } else {
+      models = mergeCustomModels(catalog, providerId, customIds).map(
+        (model) => this.#overrides.get(`${providerId}:${model.id}`) ?? model,
+      );
+    }
+    return models
+      .filter((model) => !available || available.has(model.id))
+      .sort((left, right) => left.name.localeCompare(right.name));
   }
 
   /** Cache pi's credential-specific model policy for the synchronous mobile picker. */
@@ -452,12 +471,8 @@ export class ProviderRegistry {
     if (catalog) return catalog;
     if (id) {
       const endpoint = this.customEndpoint(providerId);
-      return createCustomModel(
-        providerId,
-        id,
-        this.models.getModels(providerId)[0] ??
-          (endpoint ? customEndpointModel(endpoint, id) : undefined),
-      );
+      if (endpoint) return customEndpointModel(endpoint, id);
+      return createCustomModel(providerId, id, this.models.getModels(providerId)[0]);
     }
     const fallback = this.getModels(providerId)[0];
     if (!fallback) throw new Error(`No models are available for ${providerId}.`);
