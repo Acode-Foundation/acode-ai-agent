@@ -9,12 +9,20 @@ export function bindSheetDrag(sheet: HTMLElement, close: () => void): () => void
     drag = undefined;
     sheet.classList.remove("dragging");
   };
+  // Sheets can be nested (for example a model-settings sheet rendered inline from another sheet).
+  // Pointer and click events bubble through the outer sheet, so every handler must check that the
+  // event belongs to this sheet rather than an inner one.
+  const ownedTarget = (event: Event): Element | undefined => {
+    const target = event.target as Element | null;
+    return target?.closest?.(".sheet") === sheet ? target : undefined;
+  };
   const snapBack = () => {
     void playMotion(sheet, { transform: "translateY(0px)" }, { duration: 0.2, ease: "easeOut" });
   };
   const start = (event: PointerEvent) => {
+    const target = ownedTarget(event);
+    if (!target) return;
     if (!drag) suppressClick = false;
-    const target = event.target as Element;
     const handle = target.closest(".sheet-handle");
     if (
       drag ||
@@ -24,6 +32,7 @@ export function bindSheetDrag(sheet: HTMLElement, close: () => void): () => void
       (!handle && target.closest("button, input, select, textarea, a"))
     )
       return;
+    event.stopPropagation();
     stopMotion(sheet);
     sheet.style.transform = "translateY(0px)";
     suppressClick = false;
@@ -37,13 +46,15 @@ export function bindSheetDrag(sheet: HTMLElement, close: () => void): () => void
     sheet.setPointerCapture(event.pointerId);
   };
   const move = (event: PointerEvent) => {
-    if (drag?.pointerId !== event.pointerId) return;
+    if (drag?.pointerId !== event.pointerId || !ownedTarget(event)) return;
+    event.stopPropagation();
     if (Math.abs(event.clientY - drag.startY) > 5) suppressClick = true;
     drag.distance = Math.max(0, event.clientY - drag.startY);
     sheet.style.transform = `translateY(${drag.distance}px)`;
   };
   const finish = (event: PointerEvent) => {
-    if (drag?.pointerId !== event.pointerId) return;
+    if (drag?.pointerId !== event.pointerId || !ownedTarget(event)) return;
+    event.stopPropagation();
     move(event);
     // Pointer capture retargets the following click to the sheet, so complete handle taps here.
     const dismiss =
@@ -55,20 +66,26 @@ export function bindSheetDrag(sheet: HTMLElement, close: () => void): () => void
     if (dismiss) close();
     else snapBack();
   };
-  const lostCapture = () => {
-    if (!drag) return;
+  const lostCapture = (event: PointerEvent) => {
+    if (drag?.pointerId !== event.pointerId || !ownedTarget(event)) return;
+    event.stopPropagation();
     suppressClick = false;
     reset();
     snapBack();
   };
   const click = (event: MouseEvent) => {
+    const target = ownedTarget(event);
+    if (!target) return;
     if (suppressClick) {
       suppressClick = false;
       event.preventDefault();
       event.stopPropagation();
       return;
     }
-    if ((event.target as Element).closest(".sheet-handle")) close();
+    if (target.closest(".sheet-handle")) {
+      event.stopPropagation();
+      close();
+    }
   };
 
   sheet.addEventListener("pointerdown", start);

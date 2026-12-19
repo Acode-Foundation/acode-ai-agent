@@ -11,7 +11,7 @@ import {
   Square,
   Pencil,
 } from "lucide-preact";
-import { forwardRef } from "preact/compat";
+import type { Ref } from "preact";
 import {
   useCallback,
   useEffect,
@@ -103,7 +103,11 @@ type Props = {
   }) => void;
 };
 
-export const Composer = forwardRef<ComposerHandle, Props>(function Composer(props, ref) {
+type ComposerProps = Props & { handleRef?: Ref<ComposerHandle> };
+
+export function Composer(props: ComposerProps) {
+  const fallbackRef = useRef<ComposerHandle>(null);
+  const ref = props.handleRef ?? fallbackRef;
   const editor = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     if (!props.disabled && editor.current) return bindPromptKeyboard(editor.current);
@@ -746,7 +750,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer(prop
       )}
     </>
   );
-});
+}
 
 function CommandMenu({
   query,

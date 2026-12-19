@@ -1,14 +1,18 @@
 import type { Context } from "@earendil-works/chord/context";
-import type { AssistantMessage, Message } from "@earendil-works/pi-ai";
+import type { AssistantMessage, Message, ModelThinkingLevel } from "@earendil-works/pi-ai";
 import { obj, oneOf, opt, str } from "@earendil-works/pi-schema";
 import {
+  AgentDoc,
   AssistantEntry,
   configure,
   defineTool,
+  type ConversationId,
   type EntryId,
   SubmissionSettled,
+  type TaskId,
   type ToolExecutionApi,
   type ToolRegistration,
+  type Tx,
 } from "@earendil-works/pi-durable";
 
 export const SUBAGENT_TOOL_NAME = "subagent";
@@ -88,11 +92,25 @@ const PROFILES = {
 
 export type SubagentProfile = keyof typeof PROFILES;
 
+/** The model a newly created child runs on, resolved from the user's subagent settings. */
+export type SubagentModelResolution = {
+  providerId: string;
+  modelId: string;
+  thinkingLevel: ModelThinkingLevel;
+  /** Set when a sole supported level was selected instead of a stale configured level. */
+  thinkingNotice?: string;
+  supportsTools?: boolean;
+};
+
 /** What the running call reports so the UI can follow the child. */
 export type SubagentDetails = {
   conversationId: number;
   agent: SubagentProfile;
   task: string;
+  providerId?: string;
+  modelId?: string;
+  thinkingLevel?: ModelThinkingLevel;
+  thinkingNotice?: string;
 };
 
 /**
@@ -102,7 +120,12 @@ export type SubagentDetails = {
  * finds the same child and the same submission, so the child continues instead of restarting.
  * Several calls in one turn run in parallel.
  */
-export function createSubagentTool(tools: () => readonly ToolRegistration[]): ToolRegistration {
+export function createSubagentTool(
+  tools: () => readonly ToolRegistration[],
+  resolveModel?: (
+    profile: SubagentProfile,
+  ) => SubagentModelResolution | undefined | Promise<SubagentModelResolution | undefined>,
+): ToolRegistration {
   return defineTool({
     name: SUBAGENT_TOOL_NAME,
     description:
@@ -139,24 +162,57 @@ export function createSubagentTool(tools: () => readonly ToolRegistration[]): To
       }
       const agent: SubagentProfile = args.agent ?? "explore";
       const profile: Profile = PROFILES[agent];
-      const child = await api.commit(async (tx) => {
-        // Ownership records the child, so a rerun of this call reuses it.
-        const existing = (await tx.scanConversations({ ownerTaskId: api.taskId }, 1)).items[0];
-        if (existing) return existing.id;
-        const created = await tx.createConversation({
-          ownership: { kind: "task", taskId: api.taskId },
-        });
-        // The child starts as a copy of this conversation's agent: model, thinking level, extensions.
-        await configure(tx, created.id, {
-          tools: tools().filter((tool) => profile.tools(tool.name)),
-          instructions: profile.instructions,
-        });
-        return created.id;
-      }, callContext);
-      const details: SubagentDetails = { conversationId: child, agent, task: args.task };
+      // Ownership records the child, so a rerun of this call reuses it without resolving settings.
+      let child = await api.commit((tx) => findOwnedSubagent(tx, api.taskId), callContext);
+      if (!child) {
+        // Resolving may refresh network credentials, so it must never run on the Session commit line.
+        const resolvedModel = await resolveModel?.(agent);
+        child = await api.commit(async (tx) => {
+          // Another parallel call may have created the owned child while resolution was in flight.
+          const existing = await findOwnedSubagent(tx, api.taskId);
+          if (existing) return existing;
+
+          const created = await tx.createConversation({
+            ownership: { kind: "task", taskId: api.taskId },
+          });
+          // The child starts as a copy of this conversation's agent: model, thinking level, extensions.
+          // Omitted model fields keep that inheritance; an explicit choice replaces just those fields.
+          await configure(tx, created.id, {
+            ...(resolvedModel
+              ? {
+                  model: { provider: resolvedModel.providerId, modelId: resolvedModel.modelId },
+                  thinkingLevel: resolvedModel.thinkingLevel,
+                  modelTools: resolvedModel.supportsTools === false ? [] : null,
+                }
+              : {}),
+            tools: tools().filter((tool) => profile.tools(tool.name)),
+            instructions: profile.instructions,
+          });
+          return {
+            conversationId: created.id,
+            modelDetails: resolvedModel,
+          };
+        }, callContext);
+      }
+      const { conversationId: childId, modelDetails } = child;
+      const details: SubagentDetails = {
+        conversationId: childId,
+        agent,
+        task: args.task,
+        ...(modelDetails
+          ? {
+              providerId: modelDetails.providerId,
+              modelId: modelDetails.modelId,
+              thinkingLevel: modelDetails.thinkingLevel,
+              ...(modelDetails.thinkingNotice
+                ? { thinkingNotice: modelDetails.thinkingNotice }
+                : {}),
+            }
+          : {}),
+      };
       await api.details(details, callContext);
 
-      const handle = await api.conversation(child, callContext);
+      const handle = await api.conversation(childId, callContext);
       if (!handle) throw new Error("The subagent conversation is missing.");
       // The request ID makes a rerun find the same submission; it signals this call when it settles.
       await handle.submit(
@@ -172,6 +228,23 @@ export function createSubagentTool(tools: () => readonly ToolRegistration[]): To
       return { kind: "sleep", checkpoint: details, signals: [SubmissionSettled.key(SETTLED_KEY)] };
     },
   });
+}
+
+type OwnedSubagent = {
+  conversationId: ConversationId;
+  modelDetails?: Partial<SubagentModelResolution>;
+};
+
+async function findOwnedSubagent(tx: Tx, taskId: TaskId): Promise<OwnedSubagent | undefined> {
+  const existing = (await tx.scanConversations({ ownerTaskId: taskId }, 1)).items[0];
+  if (!existing) return undefined;
+  const { model, thinkingLevel } = await tx.doc(AgentDoc, existing.id);
+  return {
+    conversationId: existing.id,
+    ...(model
+      ? { modelDetails: { providerId: model.provider, modelId: model.modelId, thinkingLevel } }
+      : {}),
+  };
 }
 
 async function answerText(

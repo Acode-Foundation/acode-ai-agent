@@ -57,13 +57,24 @@ function environment() {
   vi.stubGlobal("acode", { require: () => undefined });
   databases += 1;
   const store = new ChatStore(openAgentDatabase(`session-test-${databases}`));
-  const faux = fauxProvider({ models: [{ id: "faux-a" }, { id: "faux-b" }] });
+  const faux = fauxProvider({
+    models: [{ id: "faux-a" }, { id: "faux-b", reasoning: true }],
+  });
   const models = createModels();
   models.setProvider(faux.provider);
   const providers = {
     models,
     harnessModels: models,
+    refreshModelAvailability: async (providerId: string) =>
+      providerId === faux.provider.id ? [...models.getModels(faux.provider.id)] : [],
     resolveModel: () => faux.getModel(),
+    resolveModelStrict: (providerId: string, modelId: string) => {
+      if (providerId !== faux.provider.id)
+        throw new Error(`The provider "${providerId}" is not available.`);
+      const model = faux.getModel(modelId);
+      if (!model) throw new Error(`The model "${providerId}/${modelId}" is not available.`);
+      return model;
+    },
   } as unknown as ProviderRegistry;
   const files: Record<string, string> = { "a.txt": "alpha\n" };
   const workspace = {
@@ -632,6 +643,80 @@ test("a subagent runs in its own child conversation and reports back", async () 
   expect((await session.treeItems()).every((item) => !item.text.includes("alpha is in"))).toBe(
     true,
   );
+});
+
+test("a configured subagent model is used only for its profile and only for new children", async () => {
+  const env = environment();
+  env.settings.subagentModels = {
+    explore: {
+      providerId: env.faux.provider.id,
+      modelId: "faux-b",
+      thinkingLevel: "high",
+    },
+  };
+  const { session } = await env.open(env.newMeta("chat-subagent-model"));
+  const childRuns: Array<{ model: string; reasoning?: string }> = [];
+  env.faux.setResponses([
+    fauxAssistantMessage(
+      [
+        fauxToolCall("subagent", { task: "Explore with the configured model.", agent: "explore" }),
+        fauxToolCall("subagent", { task: "Use the inherited model.", agent: "general" }),
+      ],
+      { stopReason: "toolUse" },
+    ),
+    (_context, options, _state, model) => {
+      childRuns.push({ model: model.id, reasoning: options?.reasoning });
+      return fauxAssistantMessage("child done");
+    },
+    (_context, options, _state, model) => {
+      childRuns.push({ model: model.id, reasoning: options?.reasoning });
+      return fauxAssistantMessage("child done");
+    },
+    fauxAssistantMessage("Both subagents finished."),
+  ]);
+  await session.prompt("delegate two tasks");
+  const done = await settle(session, (snapshot) => idle(snapshot) && snapshot.messages.length >= 5);
+  const details = done.messages
+    .filter((message) => message.role === "toolResult" && message.toolName === "subagent")
+    .map((message) => message.details as Record<string, unknown>);
+  expect(details).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        agent: "explore",
+        providerId: env.faux.provider.id,
+        modelId: "faux-b",
+        thinkingLevel: "high",
+      }),
+      expect.objectContaining({ agent: "general" }),
+    ]),
+  );
+  expect(details.find((item) => item.agent === "general")).not.toHaveProperty("modelId");
+  expect(childRuns).toEqual(
+    expect.arrayContaining([
+      { model: "faux-b", reasoning: "high" },
+      { model: "faux-a", reasoning: undefined },
+    ]),
+  );
+});
+
+test("an unavailable configured subagent model fails clearly instead of falling back", async () => {
+  const env = environment();
+  env.settings.subagentModels = {
+    explore: { providerId: env.faux.provider.id, modelId: "missing-model" },
+  };
+  const { session } = await env.open(env.newMeta("chat-subagent-missing"));
+  env.faux.setResponses([
+    fauxAssistantMessage([fauxToolCall("subagent", { task: "Find alpha.", agent: "explore" })], {
+      stopReason: "toolUse",
+    }),
+    fauxAssistantMessage("I could not start the subagent."),
+  ]);
+  await session.prompt("where is alpha?");
+  const done = await settle(session, (snapshot) => idle(snapshot) && snapshot.messages.length >= 4);
+  const result = done.messages.find((message) => message.role === "toolResult");
+  expect(JSON.stringify(result)).toContain("faux/missing-model");
+  expect(JSON.stringify(result)).toContain("not available");
+  expect(result?.role === "toolResult" ? result.isError : false).toBe(true);
 });
 
 test("reverts the files a turn changed, and asks before overwriting later changes", async () => {

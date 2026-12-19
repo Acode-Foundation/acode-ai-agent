@@ -22,7 +22,13 @@ function fixture() {
   const send = (
     type: string,
     y = 0,
-    options: { zone?: string; pointerId?: number; button?: number; isPrimary?: boolean } = {},
+    options: {
+      zone?: string;
+      pointerId?: number;
+      button?: number;
+      isPrimary?: boolean;
+      owner?: unknown;
+    } = {},
   ) => {
     const zone = options.zone ?? "handle";
     const event = new Event(type, { cancelable: true });
@@ -30,11 +36,13 @@ function fixture() {
       target: {
         value: {
           closest: (selector: string) =>
-            selector === ".sheet-handle"
-              ? zone === "handle"
-              : selector === ".sheet-header"
-                ? zone === "header" || zone === "button"
-                : zone === "button",
+            selector === ".sheet"
+              ? (options.owner ?? sheet)
+              : selector === ".sheet-handle"
+                ? zone === "handle"
+                : selector === ".sheet-header"
+                  ? zone === "header" || zone === "button"
+                  : zone === "button",
         },
       },
       pointerId: { value: options.pointerId ?? 1 },
@@ -142,4 +150,60 @@ test("a captured handle tap dismisses even when pointerup and click target the s
   send("pointerup", 20, { zone: "body" });
   send("click", 20, { zone: "body" });
   expect(close).toHaveBeenCalledOnce();
+});
+
+function nest(parent: ReturnType<typeof fixture>, child: ReturnType<typeof fixture>) {
+  const bubble = (event: Event) => {
+    parent.sheet.dispatchEvent(event);
+    return event;
+  };
+  return (type: string, y = 0, options: Parameters<typeof child.send>[2] = {}) =>
+    bubble(child.send(type, y, options));
+}
+
+test("swiping a nested child sheet dismisses only the child, not the parent", () => {
+  const parent = fixture();
+  const child = fixture();
+  const sendChild = nest(parent, child);
+  sendChild("pointerdown", 20);
+  sendChild("pointermove", 120);
+  sendChild("pointerup", 120);
+  const click = sendChild("click", 120, { zone: "body" });
+  expect(child.close).toHaveBeenCalledOnce();
+  expect(click.defaultPrevented).toBe(true);
+  expect(parent.close).not.toHaveBeenCalled();
+  expect(parent.captured.size).toBe(0);
+  expect(parent.classes.has("dragging")).toBe(false);
+  expect(parent.sheet.style.transform).toBe("");
+  expect(motion.stop).toHaveBeenCalledWith(child.sheet);
+  expect(motion.stop).not.toHaveBeenCalledWith(parent.sheet);
+});
+
+test("tapping a nested child handle closes only the child and leaves the parent handle working", () => {
+  const parent = fixture();
+  const child = fixture();
+  const sendChild = nest(parent, child);
+  sendChild("pointerdown", 20);
+  sendChild("pointerup", 20, { zone: "body" });
+  sendChild("click", 20, { zone: "body" });
+  expect(child.close).toHaveBeenCalledOnce();
+  expect(parent.close).not.toHaveBeenCalled();
+  parent.send("click");
+  expect(parent.close).toHaveBeenCalledOnce();
+});
+
+test("a nested child gesture cannot move or finish an active parent drag", () => {
+  const parent = fixture();
+  const child = fixture();
+  const sendChild = nest(parent, child);
+  parent.send("pointerdown", 20);
+  parent.send("pointermove", 60);
+  sendChild("pointerdown", 20, { pointerId: 1 });
+  sendChild("pointermove", 220, { pointerId: 1 });
+  sendChild("pointerup", 220, { pointerId: 1 });
+  expect(parent.close).not.toHaveBeenCalled();
+  expect(parent.sheet.style.transform).toBe("translateY(40px)");
+  expect(parent.captured.has(1)).toBe(true);
+  expect(parent.classes.has("dragging")).toBe(true);
+  parent.remove();
 });

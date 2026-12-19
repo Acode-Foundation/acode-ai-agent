@@ -50,3 +50,29 @@ test("retired Acode selections fall back to OpenRouter without changing other se
     modelId: "gpt-custom",
   });
 });
+
+test("subagent model settings are parsed per profile without losing valid entries", () => {
+  expect(parseSettings({}).subagentModels).toEqual({});
+  expect(DEFAULT_SETTINGS.subagentModels).toEqual({});
+  const settings = parseSettings({
+    subagentModels: {
+      explore: {
+        providerId: "  openai  ",
+        modelId: " gpt-5.4 ",
+        thinkingLevel: "high",
+      },
+      general: { providerId: "openai", modelId: "bad id with spaces", thinkingLevel: "max" },
+      other: { providerId: "openai", modelId: "gpt-5.4" },
+    },
+  });
+  expect(settings.subagentModels).toEqual({
+    explore: { providerId: "openai", modelId: "gpt-5.4", thinkingLevel: "high" },
+  });
+  expect(
+    parseSettings({
+      subagentModels: {
+        general: { providerId: "custom", modelId: "my/model:latest", thinkingLevel: "turbo" },
+      },
+    }).subagentModels,
+  ).toEqual({ general: { providerId: "custom", modelId: "my/model:latest" } });
+});
