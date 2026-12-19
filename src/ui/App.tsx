@@ -13,6 +13,7 @@ import {
   Trash2,
   X,
 } from "lucide-preact";
+import type { Model } from "@earendil-works/pi-ai";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import type { AgentController, CommandPanelData } from "../app/agentController";
 import type { ComposerRequest } from "../app/agentActions";
@@ -24,9 +25,13 @@ import type {
   MutationRequest,
   ProviderId,
   PublicAgentState,
+  SubagentModelConfig,
+  SubagentModelSettings,
+  SubagentProfileId,
   WorkspaceInfo,
 } from "../core/types";
 import { isLoopbackUrl, type CustomEndpoint } from "../providers/customEndpoints";
+import { sanitizeModelId } from "../providers/customModels";
 import { providerDescriptors } from "../providers/providerRegistry";
 import { thinkingLevelsFor } from "../providers/thinkingLevels";
 import { backActionId, useBackAction } from "./actionStack";
@@ -1566,8 +1571,10 @@ function PiSettingsSheet({
   onPanel: (panel: CommandPanelData) => void;
   onToast: (message: string) => void;
 }) {
+  const [subagentModelsOpen, setSubagentModelsOpen] = useState(false);
   const settings = state.settings;
   const update = (patch: Partial<typeof settings>) => controller.settings.update(patch);
+  const subagentCount = Object.keys(settings.subagentModels).length;
   const addSkills = () => {
     void controller
       .addGlobalSkillRoot()
@@ -1585,141 +1592,477 @@ function PiSettingsSheet({
       .catch((error) => onToast(error instanceof Error ? error.message : String(error)));
   };
   return (
-    <Sheet class="pi-settings" onClose={onClose}>
-      {() => (
-        <>
-          <header class="sheet-header">
-            <div>
-              <h2>Pi settings</h2>
-              <small>Pi defaults are used unless changed here</small>
-            </div>
-          </header>
-          <div class="pi-settings-body">
-            <SettingsToggle
-              label="Auto-compact"
-              hint="Automatically compact context when it gets too large"
-              checked={settings.autoCompaction}
-              onChange={(value) => update({ autoCompaction: value })}
-            />
-            <SettingsToggle
-              label="Retry interrupted requests"
-              hint="Retry transient provider and network failures automatically"
-              checked={settings.retryEnabled}
-              onChange={(value) => update({ retryEnabled: value })}
-            />
-            <SettingsSelect
-              label="Retry attempts"
-              hint="Maximum attempts for a temporarily failed model request"
-              value={String(settings.retryMaxRetries)}
-              options={[1, 2, 3, 5, 10].map((value) => ({
-                value: String(value),
-                label: String(value),
-              }))}
-              onChange={(value) => update({ retryMaxRetries: Number(value) })}
-            />
-            <SettingsSelect
-              label="Tool rounds per run"
-              hint="Stop a run after this many tool rounds; Retry continues it"
-              value={String(settings.maxTurns)}
-              options={[0, 10, 25, 50, 100, 200].map((value) => ({
-                value: String(value),
-                label: value ? String(value) : "No limit",
-              }))}
-              onChange={(value) => update({ maxTurns: Number(value) })}
-            />
-            <SettingsToggle
-              label="Auto-resize images"
-              hint="Resize large images for model compatibility"
-              checked={settings.imageAutoResize}
-              onChange={(value) => update({ imageAutoResize: value })}
-            />
-            <SettingsToggle
-              label="Codemode"
-              hint="Let the agent run scripts that call several tools in one step"
-              checked={settings.codemode}
-              onChange={(value) => update({ codemode: value })}
-            />
-            <SettingsToggle
-              label="Skill commands"
-              hint="Register discovered skills as /skill:name"
-              checked={settings.enableSkillCommands}
-              onChange={(value) => update({ enableSkillCommands: value })}
-            />
-            <SettingsSelect
-              label="Steering mode"
-              hint="How messages sent during a run are delivered"
-              value={settings.steeringMode}
-              options={[
-                { value: "one-at-a-time", label: "One at a time" },
-                { value: "all", label: "All" },
-              ]}
-              onChange={(value) => update({ steeringMode: value as typeof settings.steeringMode })}
-            />
-            <SettingsSelect
-              label="Follow-up mode"
-              hint="How queued follow-ups are delivered"
-              value={settings.followUpMode}
-              options={[
-                { value: "one-at-a-time", label: "One at a time" },
-                { value: "all", label: "All" },
-              ]}
-              onChange={(value) => update({ followUpMode: value as typeof settings.followUpMode })}
-            />
-            <SettingsToggle
-              label="Hide thinking"
-              hint="Hide thinking blocks in assistant responses"
-              checked={settings.hideThinkingBlock}
-              onChange={(value) => update({ hideThinkingBlock: value })}
-            />
-            <SettingsSelect
-              label="Autocomplete max items"
-              hint="Visible items in the @ and / picker"
-              value={String(settings.autocompleteMaxVisible)}
-              options={[7, 10, 15, 20].map((value) => ({
-                value: String(value),
-                label: String(value),
-              }))}
-              onChange={(value) => update({ autocompleteMaxVisible: Number(value) })}
-            />
+    <>
+      <Sheet class="pi-settings" onClose={onClose}>
+        {() => (
+          <>
+            <header class="sheet-header">
+              <div>
+                <h2>Pi settings</h2>
+                <small>Pi defaults are used unless changed here</small>
+              </div>
+            </header>
+            <div class="pi-settings-body">
+              <SettingsToggle
+                label="Auto-compact"
+                hint="Automatically compact context when it gets too large"
+                checked={settings.autoCompaction}
+                onChange={(value) => update({ autoCompaction: value })}
+              />
+              <SettingsToggle
+                label="Retry interrupted requests"
+                hint="Retry transient provider and network failures automatically"
+                checked={settings.retryEnabled}
+                onChange={(value) => update({ retryEnabled: value })}
+              />
+              <SettingsSelect
+                label="Retry attempts"
+                hint="Maximum attempts for a temporarily failed model request"
+                value={String(settings.retryMaxRetries)}
+                options={[1, 2, 3, 5, 10].map((value) => ({
+                  value: String(value),
+                  label: String(value),
+                }))}
+                onChange={(value) => update({ retryMaxRetries: Number(value) })}
+              />
+              <SettingsSelect
+                label="Tool rounds per run"
+                hint="Stop a run after this many tool rounds; Retry continues it"
+                value={String(settings.maxTurns)}
+                options={[0, 10, 25, 50, 100, 200].map((value) => ({
+                  value: String(value),
+                  label: value ? String(value) : "No limit",
+                }))}
+                onChange={(value) => update({ maxTurns: Number(value) })}
+              />
+              <SettingsToggle
+                label="Auto-resize images"
+                hint="Resize large images for model compatibility"
+                checked={settings.imageAutoResize}
+                onChange={(value) => update({ imageAutoResize: value })}
+              />
+              <SettingsToggle
+                label="Codemode"
+                hint="Let the agent run scripts that call several tools in one step"
+                checked={settings.codemode}
+                onChange={(value) => update({ codemode: value })}
+              />
+              <SettingsToggle
+                label="Skill commands"
+                hint="Register discovered skills as /skill:name"
+                checked={settings.enableSkillCommands}
+                onChange={(value) => update({ enableSkillCommands: value })}
+              />
+              <SettingsSelect
+                label="Steering mode"
+                hint="How messages sent during a run are delivered"
+                value={settings.steeringMode}
+                options={[
+                  { value: "one-at-a-time", label: "One at a time" },
+                  { value: "all", label: "All" },
+                ]}
+                onChange={(value) =>
+                  update({ steeringMode: value as typeof settings.steeringMode })
+                }
+              />
+              <SettingsSelect
+                label="Follow-up mode"
+                hint="How queued follow-ups are delivered"
+                value={settings.followUpMode}
+                options={[
+                  { value: "one-at-a-time", label: "One at a time" },
+                  { value: "all", label: "All" },
+                ]}
+                onChange={(value) =>
+                  update({ followUpMode: value as typeof settings.followUpMode })
+                }
+              />
+              <SettingsToggle
+                label="Hide thinking"
+                hint="Hide thinking blocks in assistant responses"
+                checked={settings.hideThinkingBlock}
+                onChange={(value) => update({ hideThinkingBlock: value })}
+              />
+              <SettingsSelect
+                label="Autocomplete max items"
+                hint="Visible items in the @ and / picker"
+                value={String(settings.autocompleteMaxVisible)}
+                options={[7, 10, 15, 20].map((value) => ({
+                  value: String(value),
+                  label: String(value),
+                }))}
+                onChange={(value) => update({ autocompleteMaxVisible: Number(value) })}
+              />
 
-            <section class="settings-section">
-              <header>
-                <b>Skills</b>
-                <small>
-                  Project skills are detected automatically from .pi/skills and .agents/skills
-                </small>
-              </header>
-              {settings.globalSkillRoots.map((root) => (
-                <div class="skill-root" key={root}>
-                  <code>{root}</code>
-                  <button
-                    type="button"
-                    aria-label="Remove skills folder"
-                    onClick={() =>
-                      void controller
-                        .removeGlobalSkillRoot(root)
-                        .catch((error) => onToast(String(error)))
+              <section class="settings-section">
+                <header>
+                  <b>Skills</b>
+                  <small>
+                    Project skills are detected automatically from .pi/skills and .agents/skills
+                  </small>
+                </header>
+                {settings.globalSkillRoots.map((root) => (
+                  <div class="skill-root" key={root}>
+                    <code>{root}</code>
+                    <button
+                      type="button"
+                      aria-label="Remove skills folder"
+                      onClick={() =>
+                        void controller
+                          .removeGlobalSkillRoot(root)
+                          .catch((error) => onToast(String(error)))
+                      }
+                    >
+                      <Trash2 size={14} strokeWidth={2} />
+                    </button>
+                  </div>
+                ))}
+                <button class="settings-action" type="button" onClick={addSkills}>
+                  <Folder size={15} strokeWidth={2} /> Add global skills folder
+                </button>
+              </section>
+              <button class="config-nav" type="button" onClick={() => setSubagentModelsOpen(true)}>
+                <div>
+                  <b>Subagent models</b>
+                  <small>Models for explore and general subagents</small>
+                </div>
+                <span class="config-nav-value">
+                  {subagentCount ? `${subagentCount} custom` : "Main model"}
+                </span>
+                <ChevronRight size={18} strokeWidth={2} />
+              </button>
+              <button class="config-nav" type="button" onClick={onCredentials}>
+                <div>
+                  <b>Provider credentials</b>
+                  <small>Sign in or manage API keys</small>
+                </div>
+                <ChevronRight size={18} strokeWidth={2} />
+              </button>
+            </div>
+          </>
+        )}
+      </Sheet>
+      {subagentModelsOpen && (
+        <SubagentModelsSheet
+          controller={controller}
+          state={state}
+          onClose={() => setSubagentModelsOpen(false)}
+        />
+      )}
+    </>
+  );
+}
+
+type SubagentView =
+  | { name: "main" }
+  | { name: "provider"; profile: SubagentProfileId }
+  | { name: "model"; profile: SubagentProfileId; providerId: ProviderId };
+
+const SUBAGENT_PROFILE_INFO: Record<SubagentProfileId, { name: string; hint: string }> = {
+  explore: { name: "Explore", hint: "Read-only research and search" },
+  general: { name: "General", hint: "Separable changes and commands" },
+};
+
+function SubagentModelsSheet({
+  controller,
+  state,
+  onClose,
+}: {
+  controller: AgentController;
+  state: PublicAgentState;
+  onClose: () => void;
+}) {
+  const [draft, setDraft] = useState<SubagentModelSettings>(() =>
+    Object.fromEntries(
+      Object.entries(state.settings.subagentModels).map(([profile, config]) => [
+        profile,
+        { ...config },
+      ]),
+    ),
+  );
+  const [view, setView] = useState<SubagentView>({ name: "main" });
+  const [models, setModels] = useState<Model<any>[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
+  const providers = providerDescriptors(state.settings.customEndpoints);
+  const parentProvider = providers.find((item) => item.id === state.settings.providerId);
+  const parentModelName = state.model?.name ?? state.settings.modelId;
+  const back = () => {
+    setError("");
+    setView(view.name === "model" ? { name: "provider", profile: view.profile } : { name: "main" });
+  };
+  useBackAction(backActionId("subagent-models"), view.name === "main" ? onClose : back);
+  useEffect(() => {
+    if (view.name !== "model") return;
+    let cancelled = false;
+    setLoading(true);
+    setError("");
+    setModels([]);
+    void controller
+      .listProviderModels(view.providerId)
+      .then((items) => {
+        if (!cancelled) setModels(items);
+      })
+      .catch((caught) => {
+        if (!cancelled) setError(caught instanceof Error ? caught.message : String(caught));
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [controller, view.name === "model" ? view.providerId : ""]);
+  const setProfile = (profile: SubagentProfileId, config: SubagentModelConfig | undefined) =>
+    setDraft((current) => {
+      const next = { ...current };
+      if (config) next[profile] = config;
+      else delete next[profile];
+      return next;
+    });
+  const chooseModel = (profile: SubagentProfileId, providerId: ProviderId, modelId: string) => {
+    const existing = draft[profile];
+    setProfile(
+      profile,
+      existing?.providerId === providerId && existing.modelId === modelId
+        ? existing
+        : { providerId, modelId },
+    );
+    setError("");
+    setView({ name: "main" });
+  };
+  const save = () => {
+    controller.settings.update({ subagentModels: draft });
+    onClose();
+  };
+  return (
+    <Sheet class="config picker subagent-models" onClose={onClose}>
+      {(close) => (
+        <>
+          <div class="sheet-view">
+            <header class={`sheet-header${view.name === "main" ? "" : " with-back"}`}>
+              {view.name !== "main" && (
+                <button type="button" class="sheet-back" onClick={back} aria-label="Back">
+                  <ChevronLeft size={20} strokeWidth={2} />
+                </button>
+              )}
+              <h2>
+                {view.name === "main"
+                  ? "Subagent models"
+                  : view.name === "provider"
+                    ? `Provider · ${SUBAGENT_PROFILE_INFO[view.profile].name}`
+                    : `Model · ${SUBAGENT_PROFILE_INFO[view.profile].name}`}
+              </h2>
+            </header>
+            {view.name === "main" ? (
+              <>
+                <div class="picker-body subagent-models-body">
+                  <p class="custom-model-hint">
+                    Defaults to the main model. Custom choices apply only to newly created
+                    subagents; running or resumed subagents keep their model.
+                  </p>
+                  {(Object.keys(SUBAGENT_PROFILE_INFO) as SubagentProfileId[]).map((profile) => {
+                    const info = SUBAGENT_PROFILE_INFO[profile];
+                    const config = draft[profile];
+                    const provider = config
+                      ? providers.find((item) => item.id === config.providerId)
+                      : undefined;
+                    let model: Model<any> | undefined;
+                    if (config) {
+                      try {
+                        model = controller.providers.resolveModelStrict(
+                          config.providerId,
+                          config.modelId,
+                        );
+                      } catch {
+                        model = undefined;
+                      }
                     }
-                  >
-                    <Trash2 size={14} strokeWidth={2} />
+                    const modelName = model?.name ?? config?.modelId ?? "Same as main model";
+                    const levels = model ? thinkingLevelsFor(model) : [];
+                    return (
+                      <section class="subagent-profile" key={profile}>
+                        <header>
+                          <b>{info.name}</b>
+                          <small>{info.hint}</small>
+                        </header>
+                        <button
+                          class="config-nav"
+                          type="button"
+                          onClick={() => setView({ name: "provider", profile })}
+                        >
+                          <div>
+                            <b>Model</b>
+                            <small>
+                              {config
+                                ? `${provider?.name ?? config.providerId} · ${config.modelId}`
+                                : `${parentProvider?.name ?? state.settings.providerId} · ${parentModelName}`}
+                            </small>
+                          </div>
+                          <span class="config-nav-value">{modelName}</span>
+                          <ChevronRight size={18} strokeWidth={2} aria-hidden="true" />
+                        </button>
+                        {config && levels.length > 0 && (
+                          <SettingsSelect
+                            label="Thinking"
+                            hint="Unset follows the main conversation's level"
+                            value={config.thinkingLevel ?? "inherit"}
+                            options={[
+                              { value: "inherit", label: "Same as main model" },
+                              ...levels.map((level) => ({
+                                value: level.id,
+                                label: level.label,
+                              })),
+                            ]}
+                            onChange={(value) =>
+                              setProfile(profile, {
+                                ...config,
+                                thinkingLevel:
+                                  value === "inherit"
+                                    ? undefined
+                                    : (value as SubagentModelConfig["thinkingLevel"]),
+                              })
+                            }
+                          />
+                        )}
+                        {config && (
+                          <button
+                            class="text-button subagent-reset"
+                            type="button"
+                            onClick={() => setProfile(profile, undefined)}
+                          >
+                            Use main model
+                          </button>
+                        )}
+                      </section>
+                    );
+                  })}
+                </div>
+                <div class="subagent-actions">
+                  <button class="endpoint-remove" type="button" onClick={close}>
+                    Cancel
+                  </button>
+                  <button class="endpoint-save" type="button" onClick={save}>
+                    Save
                   </button>
                 </div>
-              ))}
-              <button class="settings-action" type="button" onClick={addSkills}>
-                <Folder size={15} strokeWidth={2} /> Add global skills folder
-              </button>
-            </section>
-            <button class="config-nav" type="button" onClick={onCredentials}>
-              <div>
-                <b>Provider credentials</b>
-                <small>Sign in or manage API keys</small>
+              </>
+            ) : view.name === "provider" ? (
+              <div class="picker-body">
+                <ProviderPicker
+                  state={state}
+                  selectedProviderId={draft[view.profile]?.providerId}
+                  error=""
+                  onPick={(providerId) => {
+                    setError("");
+                    setView({ name: "model", profile: view.profile, providerId });
+                  }}
+                />
               </div>
-              <ChevronRight size={18} strokeWidth={2} />
-            </button>
+            ) : (
+              <div class="picker-body">
+                {error && <p class="custom-model-error">{error}</p>}
+                {loading ? (
+                  <p class="custom-model-hint">Loading models…</p>
+                ) : (
+                  <SubagentModelPicker
+                    providerId={view.providerId}
+                    models={models}
+                    selectedModelId={draft[view.profile]?.modelId}
+                    onPick={(modelId) => chooseModel(view.profile, view.providerId, modelId)}
+                  />
+                )}
+              </div>
+            )}
           </div>
         </>
       )}
     </Sheet>
+  );
+}
+
+function SubagentModelPicker({
+  providerId,
+  models,
+  selectedModelId,
+  onPick,
+}: {
+  providerId: ProviderId;
+  models: Model<any>[];
+  selectedModelId?: string;
+  onPick: (modelId: string) => void;
+}) {
+  const [query, setQuery] = useState("");
+  const filtered = useMemo(() => {
+    const needle = query.trim().toLowerCase();
+    return models.filter(
+      (model) => !needle || `${model.name} ${model.id}`.toLowerCase().includes(needle),
+    );
+  }, [models, query]);
+  const pickCustom = () => {
+    const id = sanitizeModelId(query);
+    if (!id) return;
+    onPick(id);
+  };
+  const customValid = Boolean(sanitizeModelId(query));
+  return (
+    <>
+      <div class="custom-model">
+        <input
+          class="model-search"
+          type="search"
+          aria-label="Search models or enter a model id"
+          value={query}
+          placeholder={
+            providerId === "openrouter"
+              ? "Search or paste anthropic/claude-sonnet-4.6"
+              : `Search ${models.length} models`
+          }
+          onInput={(event) => setQuery(event.currentTarget.value)}
+          onKeyDown={(event) => {
+            if (event.key === "Enter" && filtered.length === 0 && customValid) {
+              event.preventDefault();
+              pickCustom();
+            }
+          }}
+        />
+        <button type="button" disabled={!customValid} onClick={pickCustom}>
+          Use this id
+        </button>
+      </div>
+      <p class="custom-model-hint">Choose a model, or enter its ID above.</p>
+      <div class="model-list">
+        {filtered.map((model) => (
+          <div class={`model-row${selectedModelId === model.id ? " selected" : ""}`} key={model.id}>
+            <button type="button" onClick={() => onPick(model.id)}>
+              <span>
+                <b>{model.name}</b>
+                {model.name !== model.id && <code>{model.id}</code>}
+              </span>
+              <small>
+                {selectedModelId === model.id ? (
+                  <Check size={16} strokeWidth={2.2} aria-hidden="true" />
+                ) : (
+                  `${Math.round(model.contextWindow / 1000)}k`
+                )}
+              </small>
+            </button>
+          </div>
+        ))}
+        {filtered.length === 0 && query.trim() && customValid && (
+          <button class="use-query" type="button" onClick={pickCustom}>
+            Use “{query.trim()}”
+          </button>
+        )}
+        {filtered.length === 0 && !query.trim() && (
+          <p class="custom-model-hint">
+            {models.length
+              ? "No models match that search."
+              : "No models are listed. Enter a model ID above."}
+          </p>
+        )}
+      </div>
+    </>
   );
 }
 
@@ -2093,11 +2436,13 @@ function ProviderPicker({
   error,
   onPick,
   onAdd,
+  selectedProviderId,
 }: {
   state: PublicAgentState;
   error: string;
   onPick: (providerId: ProviderId) => void;
-  onAdd: () => void;
+  onAdd?: () => void;
+  selectedProviderId?: ProviderId;
 }) {
   const [query, setQuery] = useState("");
   const providers = providerDescriptors(state.settings.customEndpoints);
@@ -2109,7 +2454,9 @@ function ProviderPicker({
         `${provider.name} ${provider.id} ${provider.hint}`.toLowerCase().includes(needle),
     );
   }, [providers, query]);
-  const showCustom = !query.trim() || "custom".includes(query.trim().toLowerCase());
+  const selectedId = selectedProviderId ?? state.settings.providerId;
+  const showCustom =
+    Boolean(onAdd) && (!query.trim() || "custom".includes(query.trim().toLowerCase()));
   return (
     <>
       <input
@@ -2124,7 +2471,7 @@ function ProviderPicker({
       <div class="model-list">
         {filtered.map((provider) => (
           <div
-            class={`model-row${state.settings.providerId === provider.id ? " selected" : ""}`}
+            class={`model-row${selectedId === provider.id ? " selected" : ""}`}
             key={provider.id}
           >
             <button type="button" onClick={() => onPick(provider.id)}>
@@ -2133,14 +2480,14 @@ function ProviderPicker({
                 <code>{provider.hint}</code>
               </span>
               <small>
-                {state.settings.providerId === provider.id ? (
+                {selectedId === provider.id ? (
                   <Check size={16} strokeWidth={2.2} aria-hidden="true" />
                 ) : null}
               </small>
             </button>
           </div>
         ))}
-        {showCustom && (
+        {showCustom && onAdd && (
           <div class="model-row">
             <button type="button" onClick={onAdd}>
               <span>

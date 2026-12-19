@@ -2824,6 +2824,15 @@
   font-size: 11px;
   opacity: 0.7;
 }
+.agent-run-model {
+  margin: 0 0 8px;
+  color: var(--muted);
+  font:
+    11px/1.45 ui-monospace,
+    Menlo,
+    monospace;
+  overflow-wrap: anywhere;
+}
 .agent-run-stop {
   display: inline-flex;
   align-items: center;
@@ -3617,6 +3626,56 @@ span.file-glyph.file {
   border-radius: 16px 16px 0 0;
   background: var(--bg);
   transform: translateY(100%);
+}
+.subagent-models-body {
+  gap: 12px;
+  overflow: auto;
+}
+.subagent-profile {
+  display: grid;
+  gap: 4px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--surface) 55%, transparent);
+}
+.subagent-profile header b {
+  display: block;
+  font-size: 13px;
+}
+.subagent-profile header small {
+  display: block;
+  margin-top: 2px;
+  color: var(--muted);
+  font-size: 11px;
+}
+.subagent-profile .config-nav,
+.subagent-profile .setting-row {
+  border-bottom: 0;
+  padding: 10px 0;
+  min-height: 52px;
+}
+.subagent-profile .config-nav-value {
+  max-width: 34vw;
+}
+.subagent-reset {
+  justify-self: start;
+  min-height: 32px;
+  padding: 2px 0;
+}
+.subagent-actions {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 8px;
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+.subagent-actions button {
+  min-height: 44px;
+  border-radius: 10px;
+  font-size: 13px;
+  font-weight: 650;
 }
 .sheet.models {
   display: grid;

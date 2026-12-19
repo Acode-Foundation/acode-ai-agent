@@ -115,6 +115,7 @@ import {
   SUBAGENT_TOOL_NAME,
   wrapUpReminder,
 } from "./subagents";
+import { resolveSubagentModel } from "./subagentModels";
 import { createSessionTools } from "./sessionTools";
 import { loadWorkspaceResources } from "./workspaceResources";
 
@@ -855,7 +856,19 @@ export class AgentSession {
     const declared = (list: ToolRegistration[]) =>
       this.#codemodeInstalled ? list.map(withScriptCall) : list;
     // A subagent picks from every tool its parent has, filtered by its profile.
-    tools.push(withReadableErrors(createSubagentTool(() => declared([...tools, ...pluginTools]))));
+    tools.push(
+      withReadableErrors(
+        createSubagentTool(
+          () => declared([...tools, ...pluginTools]),
+          (profile) =>
+            resolveSubagentModel(
+              this.#settings().subagentModels[profile],
+              this.model,
+              this.#providers,
+            ),
+        ),
+      ),
+    );
     // Seldom-used tools stay out of requests until `tool_search` loads them.
     const deferred = [...tools, ...pluginTools].filter(
       (tool) =>
@@ -1137,7 +1150,10 @@ export class AgentSession {
         error: failed
           ? slot.diagnostics?.find((item) => item.severity === "error")?.message
           : undefined,
-        details: slot.name === CODEMODE_TOOL_NAME ? slot.details : undefined,
+        details:
+          slot.name === CODEMODE_TOOL_NAME || slot.name === SUBAGENT_TOOL_NAME
+            ? slot.details
+            : undefined,
         startedAt,
       };
     });

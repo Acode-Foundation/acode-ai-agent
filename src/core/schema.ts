@@ -1,5 +1,7 @@
 import type { ModelThinkingLevel, Transport } from "@earendil-works/pi-ai";
+import type { SubagentModelConfig, SubagentModelSettings } from "./types";
 import { DEFAULT_COMPACTION_POLICY, type QueueMode } from "@earendil-works/pi-durable";
+import { sanitizeModelId } from "../providers/customModels";
 
 const PERMISSION_MODE_IDS = ["ask", "allow-edits", "full-access"] as const;
 export type PermissionMode = (typeof PERMISSION_MODE_IDS)[number];
@@ -63,6 +65,27 @@ const customModels: Field<Record<string, string[]>> = (value) =>
     ? (value as Record<string, string[]>)
     : {};
 
+const SUBAGENT_PROFILES = ["explore", "general"] as const;
+
+const subagentModels: Field<SubagentModelSettings> = (value) => {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return {};
+  const input = value as Record<string, unknown>;
+  const parsed: SubagentModelSettings = {};
+  for (const profile of SUBAGENT_PROFILES) {
+    const raw = input[profile];
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) continue;
+    const item = raw as Record<string, unknown>;
+    const providerId = typeof item.providerId === "string" ? item.providerId.trim() : "";
+    const modelId = typeof item.modelId === "string" ? sanitizeModelId(item.modelId) : undefined;
+    if (!providerId || !modelId) continue;
+    const config: SubagentModelConfig = { providerId, modelId };
+    if (THINKING_LEVELS.includes(item.thinkingLevel as ModelThinkingLevel))
+      config.thinkingLevel = item.thinkingLevel as ModelThinkingLevel;
+    parsed[profile] = config;
+  }
+  return parsed;
+};
+
 const settingsFields = {
   providerId: text("openrouter"),
   modelId: text("qwen/qwen3.7-flash"),
@@ -98,6 +121,7 @@ const settingsFields = {
   customEndpoints: ((value) => (Array.isArray(value) && value.length <= 20 ? value : [])) as Field<
     unknown[]
   >,
+  subagentModels,
 };
 
 type ParsedSettings = {
