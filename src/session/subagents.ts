@@ -1,5 +1,5 @@
 import type { Context } from "@earendil-works/chord/context";
-import type { AssistantMessage, Message } from "@earendil-works/pi-ai";
+import type { AssistantMessage, Message, ModelThinkingLevel } from "@earendil-works/pi-ai";
 import { obj, oneOf, opt, str } from "@earendil-works/pi-schema";
 import {
   AssistantEntry,
@@ -88,11 +88,21 @@ const PROFILES = {
 
 export type SubagentProfile = keyof typeof PROFILES;
 
+/** The model a newly created child runs on, resolved from the user's subagent settings. */
+export type SubagentModelResolution = {
+  providerId: string;
+  modelId: string;
+  thinkingLevel: ModelThinkingLevel;
+};
+
 /** What the running call reports so the UI can follow the child. */
 export type SubagentDetails = {
   conversationId: number;
   agent: SubagentProfile;
   task: string;
+  providerId?: string;
+  modelId?: string;
+  thinkingLevel?: ModelThinkingLevel;
 };
 
 /**
@@ -102,7 +112,10 @@ export type SubagentDetails = {
  * finds the same child and the same submission, so the child continues instead of restarting.
  * Several calls in one turn run in parallel.
  */
-export function createSubagentTool(tools: () => readonly ToolRegistration[]): ToolRegistration {
+export function createSubagentTool(
+  tools: () => readonly ToolRegistration[],
+  resolveModel?: (profile: SubagentProfile) => SubagentModelResolution | undefined,
+): ToolRegistration {
   return defineTool({
     name: SUBAGENT_TOOL_NAME,
     description:
@@ -139,21 +152,43 @@ export function createSubagentTool(tools: () => readonly ToolRegistration[]): To
       }
       const agent: SubagentProfile = args.agent ?? "explore";
       const profile: Profile = PROFILES[agent];
+      let resolvedModel: SubagentModelResolution | undefined;
       const child = await api.commit(async (tx) => {
         // Ownership records the child, so a rerun of this call reuses it.
         const existing = (await tx.scanConversations({ ownerTaskId: api.taskId }, 1)).items[0];
         if (existing) return existing.id;
+        // Only a new child takes the current subagent model settings. A resumed child keeps its
+        // own stored model, even if the settings changed after it was created.
+        resolvedModel = resolveModel?.(agent);
         const created = await tx.createConversation({
           ownership: { kind: "task", taskId: api.taskId },
         });
         // The child starts as a copy of this conversation's agent: model, thinking level, extensions.
+        // Omitted model fields keep that inheritance; an explicit choice replaces just those fields.
         await configure(tx, created.id, {
+          ...(resolvedModel
+            ? {
+                model: { provider: resolvedModel.providerId, modelId: resolvedModel.modelId },
+                thinkingLevel: resolvedModel.thinkingLevel,
+              }
+            : {}),
           tools: tools().filter((tool) => profile.tools(tool.name)),
           instructions: profile.instructions,
         });
         return created.id;
       }, callContext);
-      const details: SubagentDetails = { conversationId: child, agent, task: args.task };
+      const details: SubagentDetails = {
+        conversationId: child,
+        agent,
+        task: args.task,
+        ...(resolvedModel
+          ? {
+              providerId: resolvedModel.providerId,
+              modelId: resolvedModel.modelId,
+              thinkingLevel: resolvedModel.thinkingLevel,
+            }
+          : {}),
+      };
       await api.details(details, callContext);
 
       const handle = await api.conversation(child, callContext);

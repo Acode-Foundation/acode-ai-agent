@@ -22,6 +22,18 @@ export type { PermissionMode };
 /** The model one chat runs on. The settings hold the choice new chats start with. */
 export type ModelSelection = Pick<AgentSettings, "providerId" | "modelId" | "thinkingLevel">;
 
+export type SubagentProfileId = "explore" | "general";
+
+/** An explicit model choice for one kind of subagent; absent fields inherit the parent. */
+export type SubagentModelConfig = {
+  providerId: ProviderId;
+  modelId: string;
+  /** Unset keeps the parent conversation's thinking level, clamped to this model. */
+  thinkingLevel?: ModelThinkingLevel;
+};
+
+export type SubagentModelSettings = Partial<Record<SubagentProfileId, SubagentModelConfig>>;
+
 export type AgentSettings = {
   providerId: ProviderId;
   modelId: string;
@@ -57,6 +69,8 @@ export type AgentSettings = {
   activeChatId: string;
   customModels: Record<string, string[]>;
   customEndpoints: CustomEndpoint[];
+  /** Per-profile subagent models. A missing profile inherits the conversation's model. */
+  subagentModels: SubagentModelSettings;
 };
 
 /** A compaction summary in the transcript; Pi stores it as a `pi.compaction` entry. */

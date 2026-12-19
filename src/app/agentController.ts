@@ -560,6 +560,18 @@ export class AgentController {
     return this.providers.descriptors();
   }
 
+  /** Models of any provider without changing the active chat's selection. */
+  async listProviderModels(providerId: ProviderId, refresh = true): Promise<Model<any>[]> {
+    if (refresh) {
+      try {
+        await this.providers.refreshModelAvailability(providerId);
+      } catch (error) {
+        console.warn(`${providerId} model availability could not be refreshed`, error);
+      }
+    }
+    return this.providers.getModels(providerId);
+  }
+
   async saveCustomEndpoint(
     draft: CustomEndpointDraft,
     apiKey?: string,

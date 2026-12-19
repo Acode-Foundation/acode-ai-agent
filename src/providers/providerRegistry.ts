@@ -464,6 +464,34 @@ export class ProviderRegistry {
     return fallback;
   }
 
+  /**
+   * Resolve a model a user configured explicitly, never falling back to another model.
+   * Unknown providers and models excluded by the account's availability list are errors.
+   */
+  resolveModelStrict(providerId: ProviderId, modelId: string): Model<any> {
+    const id = sanitizeModelId(modelId);
+    if (!id) throw new Error(`The model id "${modelId}" for ${providerId} is not valid.`);
+    if (!this.models.getProvider(providerId))
+      throw new Error(`The provider "${providerId}" is not available for subagents.`);
+    const available = this.#availableModelIds.get(providerId);
+    if (available && !available.has(id))
+      throw new Error(
+        `The model "${providerId}/${id}" is not available for this ${providerId} account.`,
+      );
+    let model: Model<any>;
+    try {
+      model = this.resolveModel(providerId, id);
+    } catch (error) {
+      throw new Error(
+        `The model "${providerId}/${id}" is not available for subagents: ${error instanceof Error ? error.message : String(error)}`,
+        { cause: error },
+      );
+    }
+    if (model.provider !== providerId || model.id !== id)
+      throw new Error(`The model "${providerId}/${id}" is not available for subagents.`);
+    return model;
+  }
+
   async restoreCatalogs(): Promise<void> {
     await Promise.all([...this.#catalogs.values()].map((catalog) => catalog.restore()));
   }
