@@ -2,6 +2,7 @@ import type { Context } from "@earendil-works/chord/context";
 import type { AssistantMessage, Message, ModelThinkingLevel } from "@earendil-works/pi-ai";
 import { obj, oneOf, opt, str } from "@earendil-works/pi-schema";
 import {
+  AgentDoc,
   AssistantEntry,
   configure,
   defineTool,
@@ -118,7 +119,9 @@ export type SubagentDetails = {
  */
 export function createSubagentTool(
   tools: () => readonly ToolRegistration[],
-  resolveModel?: (profile: SubagentProfile) => SubagentModelResolution | undefined,
+  resolveModel?: (
+    profile: SubagentProfile,
+  ) => SubagentModelResolution | undefined | Promise<SubagentModelResolution | undefined>,
 ): ToolRegistration {
   return defineTool({
     name: SUBAGENT_TOOL_NAME,
@@ -156,14 +159,21 @@ export function createSubagentTool(
       }
       const agent: SubagentProfile = args.agent ?? "explore";
       const profile: Profile = PROFILES[agent];
-      let resolvedModel: SubagentModelResolution | undefined;
+      let modelDetails: Partial<SubagentModelResolution> | undefined;
       const child = await api.commit(async (tx) => {
         // Ownership records the child, so a rerun of this call reuses it.
         const existing = (await tx.scanConversations({ ownerTaskId: api.taskId }, 1)).items[0];
-        if (existing) return existing.id;
+        if (existing) {
+          const { model, thinkingLevel } = await tx.doc(AgentDoc, existing.id);
+          if (model) {
+            modelDetails = { providerId: model.provider, modelId: model.modelId, thinkingLevel };
+          }
+          return existing.id;
+        }
         // Only a new child takes the current subagent model settings. A resumed child keeps its
         // own stored model, even if the settings changed after it was created.
-        resolvedModel = resolveModel?.(agent);
+        const resolvedModel = await resolveModel?.(agent);
+        modelDetails = resolvedModel;
         const created = await tx.createConversation({
           ownership: { kind: "task", taskId: api.taskId },
         });
@@ -186,13 +196,13 @@ export function createSubagentTool(
         conversationId: child,
         agent,
         task: args.task,
-        ...(resolvedModel
+        ...(modelDetails
           ? {
-              providerId: resolvedModel.providerId,
-              modelId: resolvedModel.modelId,
-              thinkingLevel: resolvedModel.thinkingLevel,
-              ...(resolvedModel.thinkingNotice
-                ? { thinkingNotice: resolvedModel.thinkingNotice }
+              providerId: modelDetails.providerId,
+              modelId: modelDetails.modelId,
+              thinkingLevel: modelDetails.thinkingLevel,
+              ...(modelDetails.thinkingNotice
+                ? { thinkingNotice: modelDetails.thinkingNotice }
                 : {}),
             }
           : {}),

@@ -3,19 +3,25 @@ import { expect, test } from "vitest";
 import { PortableCredentialStore } from "../src/platform/credentials";
 import { finalizeCustomEndpoint } from "../src/providers/customEndpoints";
 import { ProviderRegistry } from "../src/providers/providerRegistry";
-import { createSubagentTool, type SubagentProfile } from "../src/session/subagents";
+import {
+  createSubagentTool,
+  type SubagentModelResolution,
+  type SubagentProfile,
+} from "../src/session/subagents";
 import { resolveSubagentModel } from "../src/session/subagentModels";
 import { runTool } from "./toolHarness";
 
-test("subagent model resolution keeps inheritance and clamps its thinking level", () => {
+test("subagent model resolution keeps inheritance and clamps its thinking level", async () => {
   const credentials = new PortableCredentialStore(null);
   const registry = new ProviderRegistry(credentials);
   const faux = fauxProvider({ models: [{ id: "reasoner", reasoning: true }] });
   registry.register(faux.provider);
 
-  expect(resolveSubagentModel(undefined, { thinkingLevel: "medium" }, registry)).toBeUndefined();
   expect(
-    resolveSubagentModel(
+    await resolveSubagentModel(undefined, { thinkingLevel: "medium" }, registry),
+  ).toBeUndefined();
+  expect(
+    await resolveSubagentModel(
       { providerId: faux.provider.id, modelId: "reasoner", thinkingLevel: "low" },
       { thinkingLevel: "medium" },
       registry,
@@ -27,7 +33,7 @@ test("subagent model resolution keeps inheritance and clamps its thinking level"
     supportsTools: true,
   });
   expect(
-    resolveSubagentModel(
+    await resolveSubagentModel(
       { providerId: faux.provider.id, modelId: "reasoner" },
       { thinkingLevel: "high" },
       registry,
@@ -42,28 +48,27 @@ test("subagent model resolution keeps inheritance and clamps its thinking level"
 
 test("subagent model resolution rejects unavailable providers and account models", async () => {
   const registry = new ProviderRegistry(new PortableCredentialStore(null));
-  expect(() =>
+  await expect(
     resolveSubagentModel(
       { providerId: "missing-provider", modelId: "model" },
       { thinkingLevel: "medium" },
       registry,
     ),
-  ).toThrow(/provider "missing-provider" is not available/);
-  expect(() =>
+  ).rejects.toThrow(/provider "missing-provider" is not available/);
+  await expect(
     resolveSubagentModel(
       { providerId: "openrouter", modelId: "bad id" },
       { thinkingLevel: "medium" },
       registry,
     ),
-  ).toThrow(/not valid/);
-  await registry.refreshModelAvailability("chatgpt");
-  expect(() =>
+  ).rejects.toThrow(/not valid/);
+  await expect(
     resolveSubagentModel(
       { providerId: "chatgpt", modelId: "gpt-5.4" },
       { thinkingLevel: "medium" },
       registry,
     ),
-  ).toThrow(/not available for this chatgpt account/);
+  ).rejects.toThrow(/not available for this chatgpt account/);
 });
 
 test("a replayed subagent call reuses its child without applying new model settings", async () => {
@@ -77,6 +82,7 @@ test("a replayed subagent call reuses its child without applying new model setti
     },
   );
   const tx = {
+    doc: async () => ({ model: { provider: "saved", modelId: "original" }, thinkingLevel: "high" }),
     scanConversations: async () => ({ items: [{ id: 42 }] }),
     createConversation: async () => {
       throw new Error("must reuse the existing child");
@@ -101,12 +107,15 @@ test("a replayed subagent call reuses its child without applying new model setti
   expect(output.isError).toBeUndefined();
   expect(output.details).toEqual({
     conversationId: 42,
+    providerId: "saved",
+    modelId: "original",
+    thinkingLevel: "high",
     agent: "explore",
     task: "Continue the same task.",
   });
 });
 
-test("subagent model resolution reports tool-disabled overrides", () => {
+test("subagent model resolution reports tool-disabled overrides", async () => {
   const endpoint = finalizeCustomEndpoint(
     {
       name: "Worker",
@@ -126,7 +135,7 @@ test("subagent model resolution reports tool-disabled overrides", () => {
     () => [endpoint],
   );
   expect(
-    resolveSubagentModel(
+    await resolveSubagentModel(
       { providerId: endpoint.id, modelId: "no-tools-model" },
       { thinkingLevel: "medium" },
       registry,
@@ -138,7 +147,7 @@ test("subagent model resolution reports tool-disabled overrides", () => {
     supportsTools: false,
   });
   expect(
-    resolveSubagentModel(
+    await resolveSubagentModel(
       { providerId: endpoint.id, modelId: "tools-model" },
       { thinkingLevel: "medium" },
       registry,
@@ -151,7 +160,7 @@ test("subagent model resolution reports tool-disabled overrides", () => {
   });
 });
 
-test("subagent model resolution rejects stale explicit and inherited thinking levels", () => {
+test("subagent model resolution rejects stale explicit and inherited thinking levels", async () => {
   const endpoint = finalizeCustomEndpoint(
     {
       name: "Worker",
@@ -170,25 +179,25 @@ test("subagent model resolution rejects stale explicit and inherited thinking le
     undefined,
     () => [endpoint],
   );
-  expect(() =>
+  await expect(
     resolveSubagentModel(
       { providerId: endpoint.id, modelId: "sparse-model", thinkingLevel: "off" },
       { thinkingLevel: "medium" },
       registry,
     ),
-  ).toThrow(
+  ).rejects.toThrow(
     "Thinking level Off is not supported by sparse-model. Choose a supported level: Low, Med.",
   );
-  expect(() =>
+  await expect(
     resolveSubagentModel(
       { providerId: endpoint.id, modelId: "sparse-model" },
       { thinkingLevel: "high" },
       registry,
     ),
-  ).toThrow(
+  ).rejects.toThrow(
     "Inherited thinking level High is not supported by sparse-model. Choose a supported thinking level for this subagent model: Low, Med.",
   );
-  const auto = resolveSubagentModel(
+  const auto = await resolveSubagentModel(
     { providerId: endpoint.id, modelId: "sole-model", thinkingLevel: "off" },
     { thinkingLevel: "medium" },
     registry,
@@ -202,19 +211,19 @@ test("subagent model resolution rejects stale explicit and inherited thinking le
   expect(auto?.thinkingNotice).toBe(
     "Thinking level Off is not supported by sole-model. High is the only supported level, so it was selected.",
   );
-  expect(() =>
+  await expect(
     resolveSubagentModel(
       { providerId: endpoint.id, modelId: "sole-model" },
       { thinkingLevel: "medium" },
       registry,
     ),
-  ).toThrow(
+  ).rejects.toThrow(
     "Inherited thinking level Med is not supported by sole-model. Choose a supported thinking level for this subagent model: High.",
   );
 });
 
 test("creating a subagent applies its configured tool support and thinking notice", async () => {
-  const resolutions: Record<string, ReturnType<typeof resolveSubagentModel>> = {
+  const resolutions: Record<string, SubagentModelResolution> = {
     explore: {
       providerId: "worker",
       modelId: "no-tools-model",
