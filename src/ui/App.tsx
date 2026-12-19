@@ -2906,7 +2906,7 @@ function EndpointForm({
         <header>
           <b>Per-model settings</b>
           <small>
-            Optional context, output, thinking, vision, and tool overrides per model ID.
+            Optional display name, context window, and supported thinking levels per model ID.
           </small>
         </header>
         {configuredModels.length === 0 && (

@@ -308,6 +308,8 @@ function SubagentCard({
     : undefined;
   const thinkingLevel =
     typeof details?.thinkingLevel === "string" ? details.thinkingLevel : undefined;
+  const thinkingNotice =
+    typeof details?.thinkingNotice === "string" ? details.thinkingNotice : undefined;
   const report = state === "Done" ? entry.output?.trim() : undefined;
   // Pi wraps tool failures in a <harness> block; a stop needs no reason, a failure a short one.
   const failure =
@@ -372,6 +374,11 @@ function SubagentCard({
             <p class="agent-run-model">
               Model: {modelLabel}
               {thinkingLevel ? ` · Thinking ${thinkingLevel}` : ""}
+            </p>
+          )}
+          {thinkingNotice && (
+            <p class="custom-model-warning config-warning" role="status">
+              {thinkingNotice}
             </p>
           )}
           {report && (

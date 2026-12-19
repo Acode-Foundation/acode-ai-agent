@@ -241,16 +241,8 @@ export class AgentController {
     if (this.settings.value.blockImages && attached.length)
       throw new Error("Images are blocked in Pi settings.");
     if (!prompt && !attached.length) return;
-    const { providerId, modelId, thinkingLevel } = session.model;
-    const activeModel = this.providers.resolveModel(providerId, modelId);
-    if (!isThinkingLevelSupported(activeModel, thinkingLevel)) {
-      const resolution = resolveThinkingSelection(activeModel, thinkingLevel);
-      throw new Error(
-        resolution.kind === "ok"
-          ? `Thinking level ${thinkingLevel} is not supported by ${activeModel.name}.`
-          : resolution.notice,
-      );
-    }
+    const { providerId } = session.model;
+    this.#validateActiveThinking();
     if (!(await this.providers.models.checkAuth(providerId)))
       throw new Error(`Add a ${providerId} credential before sending a message.`);
     try {
@@ -459,6 +451,7 @@ export class AgentController {
   async continueRun(): Promise<void> {
     const session = this.#activeSession();
     if (!session) throw new Error("Open a session before retrying a run.");
+    this.#validateActiveThinking();
     await this.#requireProviderAuth();
     await session.continueRun();
   }
@@ -466,6 +459,7 @@ export class AgentController {
   async resume(): Promise<void> {
     const session = this.#activeSession();
     if (!session) throw new Error("Open a session before resuming a run.");
+    this.#validateActiveThinking();
     await this.#requireProviderAuth();
     try {
       await session.resume();
@@ -984,6 +978,21 @@ export class AgentController {
     // Presence only: the provider validates the key, OAuth grant, or environment when used.
     return Boolean(
       credential?.type === "oauth" || credential?.key || Object.keys(credential?.env ?? {}).length,
+    );
+  }
+
+  /** Reject an unsupported thinking level on the active chat before auth or sending. */
+  #validateActiveThinking(): void {
+    const session = this.#activeSession();
+    if (!session) return;
+    const { providerId, modelId, thinkingLevel } = session.model;
+    const model = this.providers.resolveModel(providerId, modelId);
+    if (!model || isThinkingLevelSupported(model, thinkingLevel)) return;
+    const resolution = resolveThinkingSelection(model, thinkingLevel);
+    throw new Error(
+      resolution.kind === "ok"
+        ? `Thinking level ${thinkingLevel} is not supported by ${model.name}.`
+        : resolution.notice,
     );
   }
 
