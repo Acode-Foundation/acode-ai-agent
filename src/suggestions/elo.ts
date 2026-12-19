@@ -1,4 +1,4 @@
-import { type AdCreative, type AdTap, EloSDK } from "@elo-ads/web-sdk/core";
+import { type AdCreative, type AdPlacement, type AdTap, EloSDK } from "@elo-ads/web-sdk/core";
 import {
   hasSponsorConsentBridge,
   readSponsorConsent,
@@ -65,7 +65,13 @@ function ensureRandomUUID() {
 }
 
 let session:
-  | { consent: string; sdk: SponsorSDK; ready: Promise<SponsorSDK | null>; initialized: boolean }
+  | {
+      consent: string;
+      sdk: SponsorSDK;
+      ready: Promise<SponsorSDK | null>;
+      initialized: boolean;
+      chats: Map<string, string>;
+    }
   | undefined;
 sponsorIdentityCleared.subscribe(() => {
   session = undefined;
@@ -131,7 +137,7 @@ class SponsorSDK extends EloSDK {
     }
   }
 
-  override async trackImpression(ad: AdCreative) {
+  override async trackImpression(ad: AdCreative, placement?: AdPlacement) {
     // mountEloAd calls this once per visible stretch and re-arms its dwell only when the
     // card crosses 50% again. The view has already qualified, so retry an incomplete
     // consent read instead of dropping the impression while the card stays on screen.
@@ -144,7 +150,7 @@ class SponsorSDK extends EloSDK {
     // The SDK calls this after a continuous second at least 50% visible.
     // Start the local frequency cap even if the tracking request later fails.
     this.#views.get(ad)?.onViewed?.();
-    return super.trackImpression(ad);
+    return super.trackImpression(ad, placement);
   }
 
   override async trackTap(ad: AdCreative, tap: AdTap, options?: Parameters<EloSDK["trackTap"]>[2]) {
@@ -166,6 +172,7 @@ function sdkSession(signals: ConsentSignals) {
     consent,
     sdk,
     initialized: false,
+    chats: new Map<string, string>(),
     ready: withSponsorConsent(signals, () => sdk.init())
       .then(({ status }) => (status === "ready" ? sdk : null))
       .catch(() => null),
@@ -184,6 +191,7 @@ export async function loadSponsor(
   dimensions: { maxHeight: number; maxWidth: number },
   visible: () => boolean = () => !document.hidden,
   onRequest?: () => void,
+  chatId?: string,
 ): Promise<Sponsor | null> {
   try {
     const eligible = () => !signal.aborted && !document.hidden && visible() && canRequestSponsors();
@@ -209,6 +217,9 @@ export async function loadSponsor(
     const { ad } = await sdk.fetchAds({
       ...dimensions,
       signal,
+      ...(chatId && { chatId: chatAlias(current.chats, chatId) }),
+      // The card sits below the assistant's reply in the chat transcript.
+      placementType: "in_chat",
       messages: [{ role: "summary", content: topics[0] }],
       context: topics.map((description) => ({ type: "topic", description })),
     });
@@ -238,6 +249,20 @@ export async function loadSponsor(
   } catch {
     return null;
   }
+}
+
+/**
+ * Elo groups requests by conversation, but Acode's chat IDs outlive consent changes and
+ * identity resets. Send a random stand-in instead: it lives with the SDK session, so a
+ * reset gives every chat a new one, and the real ID never leaves the device.
+ */
+function chatAlias(chats: Map<string, string>, chatId: string) {
+  let alias = chats.get(chatId);
+  if (!alias) {
+    alias = crypto.randomUUID();
+    chats.set(chatId, alias);
+  }
+  return alias;
 }
 
 export function safeAdUrl(value: string | undefined): string | undefined {

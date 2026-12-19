@@ -20,7 +20,12 @@ type Dependencies = {
   eligible(): boolean;
   visible(): boolean;
   consent(): SponsorConsent;
-  load(context: string[], signal: AbortSignal, onRequest: () => void): Promise<Sponsor | null>;
+  load(
+    context: string[],
+    signal: AbortSignal,
+    onRequest: () => void,
+    chatId: string,
+  ): Promise<Sponsor | null>;
   budget: SponsorBudget;
 };
 type SponsorHistory = readonly string[] | (() => readonly string[]);
@@ -268,9 +273,14 @@ export class SponsorSession {
     this.#request = { turnId, controller };
     let requested = false;
     try {
-      const sponsor = await this.deps.load(topics, controller.signal, () => {
-        requested = true;
-      });
+      const sponsor = await this.deps.load(
+        topics,
+        controller.signal,
+        () => {
+          requested = true;
+        },
+        chatId,
+      );
       if (
         sponsor &&
         !controller.signal.aborted &&

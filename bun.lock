@@ -13,7 +13,7 @@
         "@earendil-works/pi-codemode": "1.8.0",
         "@earendil-works/pi-durable": "1.8.0",
         "@earendil-works/pi-schema": "1.8.0",
-        "@elo-ads/web-sdk": "0.8.1",
+        "@elo-ads/web-sdk": "0.9.0",
         "acode-plugin-types": "^1.12.9",
         "diff": "8.0.4",
         "dompurify": "^3.4.17",
@@ -114,7 +114,7 @@
 
     "@earendil-works/pi-telemetry": ["@earendil-works/pi-telemetry@1.8.0", "", {}, "sha512-jqDSA1DXSS7zBdXQGZENjqbs9aG0ph4uqjuCzcYqPmYBUJiAontFUvjTH44MCb4TdHrf4JsjAg+v5Jh6MSDTjA=="],
 
-    "@elo-ads/web-sdk": ["@elo-ads/web-sdk@0.8.1", "", { "peerDependencies": { "react": "^18.0.0 || ^19.0.0", "react-dom": "^18.0.0 || ^19.0.0" }, "optionalPeers": ["react", "react-dom"] }, "sha512-zBGuc9zykIA8/PklDRtGcziOV8H/NHeVvAPbljr3rWDYSGtbCOcSovQJl4Fb7091OlyJw41EmSNDjyISlRIHMA=="],
+    "@elo-ads/web-sdk": ["@elo-ads/web-sdk@0.9.0", "", { "peerDependencies": { "react": "^18.0.0 || ^19.0.0", "react-dom": "^18.0.0 || ^19.0.0" }, "optionalPeers": ["react", "react-dom"] }, "sha512-MJVeZCvk1/e1v1z07IySJ2bAlUuHwLdrCoURVSGBnh7G+9LybDYdiIYZ3iwdQlA2cMP7XxTVR9op4EbIy0Qsqw=="],
 
     "@esbuild/aix-ppc64": ["@esbuild/aix-ppc64@0.28.2", "", { "os": "aix", "cpu": "ppc64" }, "sha512-XExcO+dvLKvVtNTibSTBej1NCAbaGhWn9Ww1ZPx80qsahhPFe/8jgWP0IchNe0F3HwkU7n8ejhH8bjonqht8mQ=="],
 
