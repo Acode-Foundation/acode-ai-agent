@@ -2,7 +2,9 @@ import Cookies from "js-cookie";
 import { Signal } from "../core/events";
 
 export type SponsorConsent = "ask" | "allowed" | "declined";
-const KEY = "acode.ai-agent.sponsors.v1";
+// Bump the version when SPONSOR_DISCLOSURE adds data an earlier opt-in did not cover.
+const KEY = "acode.ai-agent.sponsors.v2";
+const PREVIOUS_KEY = "acode.ai-agent.sponsors.v1";
 export const sponsorPreferencesChanged = new Signal<SponsorConsent>();
 
 export const sponsorIdentityCleared = new Signal<void>();
@@ -20,7 +22,9 @@ export function sponsorConsent(): SponsorConsent {
   try {
     if (storageBlocked) return "declined";
     const value = localStorage.getItem(KEY);
-    return value === "allowed" || value === "declined" ? value : "ask";
+    if (value === "allowed" || value === "declined") return value;
+    // An opt-in to the previous disclosure must be asked again; a refusal still stands.
+    return localStorage.getItem(PREVIOUS_KEY) === "declined" ? "declined" : "ask";
   } catch {
     return "ask";
   }
@@ -29,6 +33,8 @@ export function sponsorConsent(): SponsorConsent {
 export function setSponsorConsent(value: SponsorConsent): void {
   try {
     localStorage.setItem(KEY, value);
+    // An older plugin version must not revive an opt-in that was withdrawn here.
+    localStorage.removeItem(PREVIOUS_KEY);
     storageBlocked = false;
   } catch {
     // Without durable consent, leave advertising disabled.

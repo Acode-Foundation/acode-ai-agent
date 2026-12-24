@@ -765,6 +765,39 @@ test.each(["missing", "delayed"])(
   },
 );
 
+test.each(["allowed", "declined"])(
+  "a previous %s choice is asked again only if it was an opt-in",
+  async (previous) => {
+    localStorage.setItem("acode.ai-agent.sponsors.v1", previous);
+    await act(async () =>
+      render(
+        h(Chat, { id: "first", running: true, covered: false, isTabActive: () => true }),
+        root,
+      ),
+    );
+    if (previous === "declined") {
+      expect(sponsorConsent()).toBe("declined");
+      expect(root.querySelector(".sponsor-consent")).toBeNull();
+      expect(loadSponsor).not.toHaveBeenCalled();
+      return;
+    }
+    expect(sponsorConsent()).toBe("ask");
+    await vi.waitFor(() =>
+      expect(root.querySelector(".sponsor-consent")?.textContent).toContain(
+        "a random ID for each chat",
+      ),
+    );
+    expect(loadSponsor).not.toHaveBeenCalled();
+    act(() => root.querySelector<HTMLButtonElement>(".sponsor-allow")!.click());
+    expect(sponsorConsent()).toBe("allowed");
+    expect(loadSponsor).toHaveBeenCalledOnce();
+    // Withdrawing also removes the old opt-in, so an older version cannot revive it.
+    act(() => setSponsorConsent("declined"));
+    expect(sponsorConsent()).toBe("declined");
+    expect(localStorage.getItem("acode.ai-agent.sponsors.v1")).toBeNull();
+  },
+);
+
 test("device consent gates opt-in, and a prior opt-in can always be withdrawn", async () => {
   let consentStatus = "required";
   const getState = vi.fn(async () => ({ consentStatus, canRequestAds: true }));
