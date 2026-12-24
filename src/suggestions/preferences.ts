@@ -10,7 +10,7 @@ export const sponsorIdentityCleared = new Signal<void>();
 let storageBlocked = false;
 
 export const SPONSOR_DISCLOSURE =
-  "Elo receives broad task topics, device and network information, and reads advertising consent signals. It stores an anonymous identifier in local storage and a cookie. Elo also receives ad interaction data, including where you tap inside the card, its size, and whether the tap attempts to open a link. Ad partners can receive network information and display or click notices. Your messages, code, files, and account details stay out of ad requests. Sponsored links open an external site. If this version of Acode cannot supply the required device consent signals, suggestions stay off.";
+  "Elo receives broad task topics, a random ID for each chat, the address of the app page, device and network information, and reads advertising consent signals. The chat ID is not Acode's own and is replaced when Acode restarts or you turn suggestions off. Elo stores an anonymous identifier in local storage and a cookie. Elo also receives ad interaction data, including where the card sits on screen, how much of it is visible, its size and the window size, where you tap inside it, and whether the tap attempts to open a link. Ad partners can receive network information and display or click notices. Your messages, code, files, and account details stay out of ad requests. Sponsored links open an external site. If this version of Acode cannot supply the required device consent signals, suggestions stay off.";
 
 export function canRequestSponsors(): boolean {
   return isFreeAcode() && sponsorConsent() === "allowed";

@@ -1330,8 +1330,10 @@ test("an incomplete consent read after dwell retries instead of dropping the imp
   await vi.advanceTimersByTimeAsync(0);
   expect(root.querySelector(".sponsor-card a")).toBeTruthy();
   // The bridge fails once while the card stays in view; the SDK will not re-arm its dwell.
-  getState.mockRejectedValueOnce(new Error("Bridge busy"));
+  // First layout reads consent for the placement event, so fail the read after the dwell.
   intersect(0.5);
+  await vi.advanceTimersByTimeAsync(0);
+  getState.mockRejectedValueOnce(new Error("Bridge busy"));
   await vi.advanceTimersByTimeAsync(1000);
   expect(delivered).not.toHaveBeenCalled();
   expect(viewed).not.toHaveBeenCalled();
@@ -1339,6 +1341,76 @@ test("an incomplete consent read after dwell retries instead of dropping the imp
   expect(delivered).toHaveBeenCalledOnce();
   expect(viewed).toHaveBeenCalledExactlyOnceWith(placement);
 });
+
+test.each(["visible", "withdrawn", "unmounted", "denied"] as const)(
+  "placement events follow consent and the view's lifetime when %s",
+  async (state) => {
+    setSponsorConsent("allowed");
+    const integration =
+      await vi.importActual<typeof import("../src/suggestions/elo")>("../src/suggestions/elo");
+    const native = { canRequestAds: true, consentStatus: "notRequired" };
+    vi.stubGlobal("admob", { privacy: { getState: async () => native } });
+    const events: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init?: RequestInit) => {
+        if (url.endsWith("/sdk/events")) {
+          events.push(JSON.parse(String(init?.body)).type);
+          throw new TypeError("Offline");
+        }
+        return url.endsWith("/request")
+          ? Response.json({
+              request_id: `placement-${state}`,
+              ad: { ...ad, render_url: "/render", impression_url: "/impression" },
+            })
+          : new Response(null, { status: 204 });
+      }),
+    );
+    const result = await integration.loadSponsor(["Hosting"], new AbortController().signal, {
+      maxHeight: 72,
+      maxWidth: 320,
+    });
+    expect(result).toBeTruthy();
+    vi.useFakeTimers();
+    let intersect!: (ratio: number) => void;
+    vi.stubGlobal(
+      "IntersectionObserver",
+      class {
+        constructor(callback: (entries: object[]) => void) {
+          intersect = (ratio) =>
+            callback([{ isIntersecting: ratio > 0, intersectionRatio: ratio, boundingClientRect }]);
+        }
+        observe() {}
+        disconnect() {}
+      },
+    );
+    const placement = { chatId: "chat", turnId: "first", sponsor: result! };
+    await act(async () => render(h(SponsoredCard, { placement, budget }), root));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(root.querySelector(".sponsor-card a")).toBeTruthy();
+    if (state === "denied") native.canRequestAds = false;
+    intersect(1);
+    await vi.advanceTimersByTimeAsync(0);
+    if (state === "denied") {
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(events).toEqual([]);
+      return;
+    }
+    expect(events).toEqual(["ad_rendered"]);
+    // Both events now have a retry pending: ad_rendered's last one and ad_viewable's first.
+    await vi.advanceTimersByTimeAsync(1000);
+    const sent = ["ad_rendered", "ad_rendered", "ad_viewable"];
+    expect(events).toEqual(sent);
+    if (state === "withdrawn") act(() => setSponsorConsent("declined"));
+    if (state === "unmounted") act(() => render(null, root));
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(events.toSorted()).toEqual(
+      state === "visible"
+        ? [...Array(3).fill("ad_rendered"), ...Array(3).fill("ad_viewable")]
+        : sent,
+    );
+  },
+);
 
 test("a native consent change without a lifecycle event suppresses impression and click notices", async () => {
   const integration =
