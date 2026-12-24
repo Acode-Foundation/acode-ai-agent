@@ -37,6 +37,9 @@ vi.mock("../src/suggestions/androidConsent", async (load) => ({
   readAndroidConsentSignals: async () => undefined,
 }));
 
+// Real IntersectionObserver entries carry the target's rect; Elo 0.9 reports it as the ad's placement.
+const boundingClientRect = new DOMRect(0, 0, 320, 72);
+
 const ad = {
   title: "Hosting",
   description: "Deploy and monitor a web application from your phone.",
@@ -235,6 +238,7 @@ test("offers consent during the first wait and docks the suggestion above the in
     { maxHeight: 72, maxWidth: 320 },
     expect.any(Function),
     expect.any(Function),
+    "chat",
   );
   await act(async () => {
     fill(sponsor);
@@ -350,6 +354,7 @@ test("reuses one cached ad across waits until the user dismisses it", async () =
     { maxHeight: 72, maxWidth: 320 },
     expect.any(Function),
     expect.any(Function),
+    "chat",
   );
   expect(root.querySelector(".sponsor-thumbnail")).toBeTruthy();
   await draw("first", false);
@@ -689,7 +694,8 @@ test("the visible opt-in stays above the composer through later replies in its c
     "IntersectionObserver",
     class {
       constructor(callback: (entries: Partial<IntersectionObserverEntry>[]) => void) {
-        intersect = (ratio) => callback([{ isIntersecting: ratio > 0, intersectionRatio: ratio }]);
+        intersect = (ratio) =>
+          callback([{ isIntersecting: ratio > 0, intersectionRatio: ratio, boundingClientRect }]);
       }
       observe() {}
       disconnect() {}
@@ -756,6 +762,39 @@ test.each(["missing", "delayed"])(
     await vi.waitFor(() => expect(budget.optInChatId).toBe("chat"));
     await draw(false);
     expect(root.querySelector(".sponsor-consent + .composer")).toBeTruthy();
+  },
+);
+
+test.each(["allowed", "declined"])(
+  "a previous %s choice is asked again only if it was an opt-in",
+  async (previous) => {
+    localStorage.setItem("acode.ai-agent.sponsors.v1", previous);
+    await act(async () =>
+      render(
+        h(Chat, { id: "first", running: true, covered: false, isTabActive: () => true }),
+        root,
+      ),
+    );
+    if (previous === "declined") {
+      expect(sponsorConsent()).toBe("declined");
+      expect(root.querySelector(".sponsor-consent")).toBeNull();
+      expect(loadSponsor).not.toHaveBeenCalled();
+      return;
+    }
+    expect(sponsorConsent()).toBe("ask");
+    await vi.waitFor(() =>
+      expect(root.querySelector(".sponsor-consent")?.textContent).toContain(
+        "a random ID for each chat",
+      ),
+    );
+    expect(loadSponsor).not.toHaveBeenCalled();
+    act(() => root.querySelector<HTMLButtonElement>(".sponsor-allow")!.click());
+    expect(sponsorConsent()).toBe("allowed");
+    expect(loadSponsor).toHaveBeenCalledOnce();
+    // Withdrawing also removes the old opt-in, so an older version cannot revive it.
+    act(() => setSponsorConsent("declined"));
+    expect(sponsorConsent()).toBe("declined");
+    expect(localStorage.getItem("acode.ai-agent.sponsors.v1")).toBeNull();
   },
 );
 
@@ -900,7 +939,9 @@ test("SDK dwell requires a continuous visible second and stops on pause or withd
     class {
       constructor(callback: (entries: object[]) => void) {
         intersect = (intersectionRatio) =>
-          callback([{ isIntersecting: intersectionRatio > 0, intersectionRatio }]);
+          callback([
+            { isIntersecting: intersectionRatio > 0, intersectionRatio, boundingClientRect },
+          ]);
       }
       observe() {}
       disconnect = disconnect;
@@ -940,7 +981,12 @@ test("SDK dwell requires a continuous visible second and stops on pause or withd
   await vi.advanceTimersByTimeAsync(1100);
   expect(clear).toHaveBeenCalledOnce();
   expect(root.querySelector("a")).toBeNull();
-  expect(sdk.trackRender).toHaveBeenCalledOnce();
+  // The SDK pings render at mount, then adds the card's placement on its first layout.
+  expect(sdk.trackRender).toHaveBeenCalledTimes(2);
+  expect(sdk.trackRender).toHaveBeenLastCalledWith(
+    expect.anything(),
+    expect.objectContaining({ width: 320, height: 72 }),
+  );
   expect(sdk.trackImpression).toHaveBeenCalledOnce();
 });
 
@@ -1247,7 +1293,8 @@ test("the real SDK view starts the cooldown after dwell, even if impression deli
     "IntersectionObserver",
     class {
       constructor(callback: (entries: object[]) => void) {
-        intersect = (ratio) => callback([{ isIntersecting: ratio > 0, intersectionRatio: ratio }]);
+        intersect = (ratio) =>
+          callback([{ isIntersecting: ratio > 0, intersectionRatio: ratio, boundingClientRect }]);
       }
       observe() {}
       disconnect() {}
@@ -1301,7 +1348,8 @@ test("an incomplete consent read after dwell retries instead of dropping the imp
     "IntersectionObserver",
     class {
       constructor(callback: (entries: object[]) => void) {
-        intersect = (ratio) => callback([{ isIntersecting: ratio > 0, intersectionRatio: ratio }]);
+        intersect = (ratio) =>
+          callback([{ isIntersecting: ratio > 0, intersectionRatio: ratio, boundingClientRect }]);
       }
       observe() {}
       disconnect() {}
@@ -1315,8 +1363,10 @@ test("an incomplete consent read after dwell retries instead of dropping the imp
   await vi.advanceTimersByTimeAsync(0);
   expect(root.querySelector(".sponsor-card a")).toBeTruthy();
   // The bridge fails once while the card stays in view; the SDK will not re-arm its dwell.
-  getState.mockRejectedValueOnce(new Error("Bridge busy"));
+  // First layout reads consent for the placement event, so fail the read after the dwell.
   intersect(0.5);
+  await vi.advanceTimersByTimeAsync(0);
+  getState.mockRejectedValueOnce(new Error("Bridge busy"));
   await vi.advanceTimersByTimeAsync(1000);
   expect(delivered).not.toHaveBeenCalled();
   expect(viewed).not.toHaveBeenCalled();
@@ -1324,6 +1374,76 @@ test("an incomplete consent read after dwell retries instead of dropping the imp
   expect(delivered).toHaveBeenCalledOnce();
   expect(viewed).toHaveBeenCalledExactlyOnceWith(placement);
 });
+
+test.each(["visible", "withdrawn", "unmounted", "denied"] as const)(
+  "placement events follow consent and the view's lifetime when %s",
+  async (state) => {
+    setSponsorConsent("allowed");
+    const integration =
+      await vi.importActual<typeof import("../src/suggestions/elo")>("../src/suggestions/elo");
+    const native = { canRequestAds: true, consentStatus: "notRequired" };
+    vi.stubGlobal("admob", { privacy: { getState: async () => native } });
+    const events: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init?: RequestInit) => {
+        if (url.endsWith("/sdk/events")) {
+          events.push(JSON.parse(String(init?.body)).type);
+          throw new TypeError("Offline");
+        }
+        return url.endsWith("/request")
+          ? Response.json({
+              request_id: `placement-${state}`,
+              ad: { ...ad, render_url: "/render", impression_url: "/impression" },
+            })
+          : new Response(null, { status: 204 });
+      }),
+    );
+    const result = await integration.loadSponsor(["Hosting"], new AbortController().signal, {
+      maxHeight: 72,
+      maxWidth: 320,
+    });
+    expect(result).toBeTruthy();
+    vi.useFakeTimers();
+    let intersect!: (ratio: number) => void;
+    vi.stubGlobal(
+      "IntersectionObserver",
+      class {
+        constructor(callback: (entries: object[]) => void) {
+          intersect = (ratio) =>
+            callback([{ isIntersecting: ratio > 0, intersectionRatio: ratio, boundingClientRect }]);
+        }
+        observe() {}
+        disconnect() {}
+      },
+    );
+    const placement = { chatId: "chat", turnId: "first", sponsor: result! };
+    await act(async () => render(h(SponsoredCard, { placement, budget }), root));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(root.querySelector(".sponsor-card a")).toBeTruthy();
+    if (state === "denied") native.canRequestAds = false;
+    intersect(1);
+    await vi.advanceTimersByTimeAsync(0);
+    if (state === "denied") {
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(events).toEqual([]);
+      return;
+    }
+    expect(events).toEqual(["ad_rendered"]);
+    // Both events now have a retry pending: ad_rendered's last one and ad_viewable's first.
+    await vi.advanceTimersByTimeAsync(1000);
+    const sent = ["ad_rendered", "ad_rendered", "ad_viewable"];
+    expect(events).toEqual(sent);
+    if (state === "withdrawn") act(() => setSponsorConsent("declined"));
+    if (state === "unmounted") act(() => render(null, root));
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(events.toSorted()).toEqual(
+      state === "visible"
+        ? [...Array(3).fill("ad_rendered"), ...Array(3).fill("ad_viewable")]
+        : sent,
+    );
+  },
+);
 
 test("a native consent change without a lifecycle event suppresses impression and click notices", async () => {
   const integration =
@@ -1669,6 +1789,7 @@ test("a waiting request classifies the latest history even when its turn ID is u
     { maxHeight: 72, maxWidth: 320 },
     expect.any(Function),
     expect.any(Function),
+    "chat",
   );
 });
 

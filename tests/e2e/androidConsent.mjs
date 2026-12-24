@@ -55,7 +55,7 @@ const bundle = await build({
 });
 await run(bundle.outputFiles[0].text);
 await run(`(() => {
-  window.consentTest = {fetch:window.fetch,previous:localStorage.getItem('acode.ai-agent.sponsors.v1'),requests:[],done:null};
+  window.consentTest = {fetch:window.fetch,previous:['v1','v2'].map(v=>['acode.ai-agent.sponsors.'+v,localStorage.getItem('acode.ai-agent.sponsors.'+v)]),requests:[],done:null};
   window.fetch = async (url, options) => {
     if (!String(url).startsWith('https://api.elo.ad/')) return consentTest.fetch(url, options);
     consentTest.requests.push({url:String(url),body:options?.body ? JSON.parse(options.body) : null});
@@ -190,8 +190,9 @@ try {
 } finally {
   await run(`(() => {
     consentE2E.setSponsorConsent('declined');
-    if(consentTest.previous===null)localStorage.removeItem('acode.ai-agent.sponsors.v1');
-    else localStorage.setItem('acode.ai-agent.sponsors.v1',consentTest.previous);
+    for(const [key,value] of consentTest.previous)
+      if(value===null)localStorage.removeItem(key);
+      else localStorage.setItem(key,value);
     window.fetch=consentTest.fetch;
     delete window.consentTest;
     delete window.consentE2E;

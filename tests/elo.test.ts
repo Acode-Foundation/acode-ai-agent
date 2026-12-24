@@ -32,7 +32,7 @@ beforeEach(() => {
   sdk.fetchAds.mockResolvedValue({ ad: null });
   vi.stubGlobal("document", { hidden: false });
   vi.stubGlobal("acode", { require: () => ({ HAS_PRO: false }) });
-  const values = new Map([["acode.ai-agent.sponsors.v1", "allowed"]]);
+  const values = new Map([["acode.ai-agent.sponsors.v2", "allowed"]]);
   vi.stubGlobal("localStorage", {
     getItem: (key: string) => values.get(key) ?? null,
     setItem: (key: string, value: string) => values.set(key, value),
@@ -106,8 +106,33 @@ test("passes only the category and uses public SDK identifiers", async () => {
     ...dimensions,
     context: [{ type: "topic", description: "Web development" }],
     signal: expect.any(AbortSignal),
+    placementType: "in_chat",
     messages: [{ role: "summary", content: "Web development" }],
   });
+});
+
+test("sends a random per-session stand-in for the chat ID, renewed when identity is cleared", async () => {
+  const { loadSponsor } = await import("../src/suggestions/elo");
+  const { sponsorIdentityCleared } = await import("../src/suggestions/preferences");
+  const signal = new AbortController().signal;
+  const sentChat = async (chatId?: string) => {
+    sdk.fetchAds.mockClear();
+    await loadSponsor(["Web development"], signal, dimensions, undefined, undefined, chatId);
+    return sdk.fetchAds.mock.calls[0]?.[0].chatId as string | undefined;
+  };
+  const first = await sentChat("chat-a");
+  expect(first).toMatch(/^[0-9a-f-]{36}$/);
+  expect(first).not.toBe("chat-a");
+  expect(await sentChat("chat-a")).toBe(first);
+  const other = await sentChat("chat-b");
+  expect(other).toBeTruthy();
+  expect(other).not.toBe(first);
+  expect(await sentChat()).toBeUndefined();
+  expect(sdk.fetchAds.mock.calls[0]![0]).not.toHaveProperty("chatId");
+  sponsorIdentityCleared.emit();
+  const renewed = await sentChat("chat-a");
+  expect(renewed).toBeTruthy();
+  expect(renewed).not.toBe(first);
 });
 
 test("a ready SDK uses one fresh native read per fetch and honors a later denial", async () => {
@@ -134,7 +159,7 @@ test("honors SDK consent refusal and consent withdrawal during initialization", 
   ).toBeNull();
   expect(sdk.fetchAds).not.toHaveBeenCalled();
   sdk.init.mockImplementationOnce(async () => {
-    localStorage.setItem("acode.ai-agent.sponsors.v1", "declined");
+    localStorage.setItem("acode.ai-agent.sponsors.v2", "declined");
     return { status: "ready" };
   });
   expect(

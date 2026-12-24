@@ -9,6 +9,7 @@
 - Added: codemode results flag tool calls whose output was truncated.
 - Added: image output tokens and provider-billed cost in session usage.
 - Fixed: Qwen Token Plan base URL.
+- Changed: sponsored suggestions ask for consent again, with updated details of what Elo receives.
 
 # 0.6.1
 

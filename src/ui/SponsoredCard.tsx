@@ -335,8 +335,9 @@ export function SponsorOptIn({ cardRef }: { cardRef?: RefObject<HTMLElement> }) 
         </button>
       </header>
       <p>
-        Elo uses broad coding topics, device info, and an anonymous ID in a cookie and local storage
-        to show suggestions. It also measures taps on sponsored cards.
+        Elo uses broad coding topics, a random ID for each chat, the app page address, device info,
+        and an anonymous ID in a cookie and local storage to show suggestions. It also measures
+        where sponsored cards appear on screen and taps on them.
       </p>
       <div class="approval-actions sponsor-choices">
         <button type="button" onClick={() => setSponsorConsent("declined")}>

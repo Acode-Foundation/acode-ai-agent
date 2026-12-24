@@ -1,4 +1,4 @@
-import { type AdCreative, type AdTap, EloSDK } from "@elo-ads/web-sdk/core";
+import { type AdCreative, type AdPlacement, type AdTap, EloSDK } from "@elo-ads/web-sdk/core";
 import {
   hasSponsorConsentBridge,
   readSponsorConsent,
@@ -65,7 +65,13 @@ function ensureRandomUUID() {
 }
 
 let session:
-  | { consent: string; sdk: SponsorSDK; ready: Promise<SponsorSDK | null>; initialized: boolean }
+  | {
+      consent: string;
+      sdk: SponsorSDK;
+      ready: Promise<SponsorSDK | null>;
+      initialized: boolean;
+      chats: Map<string, string>;
+    }
   | undefined;
 sponsorIdentityCleared.subscribe(() => {
   session = undefined;
@@ -74,8 +80,8 @@ sponsorPreferencesChanged.subscribe((consent) => {
   if (consent !== "allowed") session = undefined;
 });
 
-const IMPRESSION_CONSENT_RETRIES = 2;
-const IMPRESSION_CONSENT_RETRY_MS = 500;
+const VIEW_CONSENT_RETRIES = 2;
+const VIEW_CONSENT_RETRY_MS = 500;
 
 /** Resolves true after `ms`, or false at once when `signal` is missing or aborts first. */
 function pause(ms: number, signal: AbortSignal | undefined): Promise<boolean> {
@@ -92,6 +98,13 @@ function pause(ms: number, signal: AbortSignal | undefined): Promise<boolean> {
   });
 }
 
+type PostEvent = (
+  ad: AdCreative,
+  event: string,
+  payload: unknown,
+  signal?: AbortSignal,
+) => Promise<boolean>;
+
 // UMP can change in a native dialog without a WebView focus or visibility event.
 class SponsorSDK extends EloSDK {
   #views = new WeakMap<AdCreative, { signal: AbortSignal; onViewed?: () => void }>();
@@ -100,6 +113,14 @@ class SponsorSDK extends EloSDK {
     // The pinned SDK accepts baseUrl at runtime. Use the same origin for validation.
     const config = { publisherId, adUnitId: unitId(), baseUrl: eloOrigin };
     super(config);
+    // The SDK retries placement events without an abort signal, unlike taps. Use the view's
+    // signal so removing the card or withdrawing consent stops their pending retries too.
+    // postEvent is private to the pinned SDK; tests/sponsorUi.test.ts covers this contract.
+    const events = this as unknown as { postEvent?: PostEvent };
+    const post = events.postEvent;
+    if (post)
+      events.postEvent = (ad, event, payload, signal) =>
+        post.call(this, ad, event, payload, signal ?? this.#views.get(ad)?.signal);
   }
 
   attachView(ad: AdCreative, signal: AbortSignal, onViewed?: () => void): boolean {
@@ -131,20 +152,32 @@ class SponsorSDK extends EloSDK {
     }
   }
 
-  override async trackImpression(ad: AdCreative) {
+  /** Like canTrack, but retries an incomplete consent read while the view is live. */
+  async #canTrackView(ad: AdCreative): Promise<boolean> {
+    for (let attempt = 0; ; attempt++) {
+      const consent = await this.#consent(ad);
+      if (consent === "allowed") return true;
+      if (consent === "blocked" || attempt >= VIEW_CONSENT_RETRIES) return false;
+      if (!(await pause(VIEW_CONSENT_RETRY_MS, this.#views.get(ad)?.signal))) return false;
+    }
+  }
+
+  override async trackRender(ad: AdCreative, placement?: AdPlacement) {
+    // The mount ping directly follows SponsoredCard's consent check. The placement comes
+    // later, from the first layout, and mountEloAd reports it only once per mount.
+    if (placement && !(await this.#canTrackView(ad))) return false;
+    return super.trackRender(ad, placement);
+  }
+
+  override async trackImpression(ad: AdCreative, placement?: AdPlacement) {
     // mountEloAd calls this once per visible stretch and re-arms its dwell only when the
     // card crosses 50% again. The view has already qualified, so retry an incomplete
     // consent read instead of dropping the impression while the card stays on screen.
-    for (let attempt = 0; ; attempt++) {
-      const consent = await this.#consent(ad);
-      if (consent === "allowed") break;
-      if (consent === "blocked" || attempt >= IMPRESSION_CONSENT_RETRIES) return false;
-      if (!(await pause(IMPRESSION_CONSENT_RETRY_MS, this.#views.get(ad)?.signal))) return false;
-    }
+    if (!(await this.#canTrackView(ad))) return false;
     // The SDK calls this after a continuous second at least 50% visible.
     // Start the local frequency cap even if the tracking request later fails.
     this.#views.get(ad)?.onViewed?.();
-    return super.trackImpression(ad);
+    return super.trackImpression(ad, placement);
   }
 
   override async trackTap(ad: AdCreative, tap: AdTap, options?: Parameters<EloSDK["trackTap"]>[2]) {
@@ -166,6 +199,7 @@ function sdkSession(signals: ConsentSignals) {
     consent,
     sdk,
     initialized: false,
+    chats: new Map<string, string>(),
     ready: withSponsorConsent(signals, () => sdk.init())
       .then(({ status }) => (status === "ready" ? sdk : null))
       .catch(() => null),
@@ -184,6 +218,7 @@ export async function loadSponsor(
   dimensions: { maxHeight: number; maxWidth: number },
   visible: () => boolean = () => !document.hidden,
   onRequest?: () => void,
+  chatId?: string,
 ): Promise<Sponsor | null> {
   try {
     const eligible = () => !signal.aborted && !document.hidden && visible() && canRequestSponsors();
@@ -209,6 +244,9 @@ export async function loadSponsor(
     const { ad } = await sdk.fetchAds({
       ...dimensions,
       signal,
+      ...(chatId && { chatId: chatAlias(current.chats, chatId) }),
+      // The card sits below the assistant's reply in the chat transcript.
+      placementType: "in_chat",
       messages: [{ role: "summary", content: topics[0] }],
       context: topics.map((description) => ({ type: "topic", description })),
     });
@@ -238,6 +276,20 @@ export async function loadSponsor(
   } catch {
     return null;
   }
+}
+
+/**
+ * Elo groups requests by conversation, but Acode's chat IDs outlive consent changes and
+ * identity resets. Send a random stand-in instead: it lives with the SDK session, so a
+ * reset gives every chat a new one, and the real ID never leaves the device.
+ */
+function chatAlias(chats: Map<string, string>, chatId: string) {
+  let alias = chats.get(chatId);
+  if (!alias) {
+    alias = crypto.randomUUID();
+    chats.set(chatId, alias);
+  }
+  return alias;
 }
 
 export function safeAdUrl(value: string | undefined): string | undefined {
