@@ -1,4 +1,4 @@
-# Unreleased
+# 0.7.0
 
 - Changed: Pi 1.8.0.
 - Changed: codemode runs on Pi's QuickJS (WASI) runtime in a Web Worker.
@@ -9,6 +9,8 @@
 - Added: codemode results flag tool calls whose output was truncated.
 - Added: image output tokens and provider-billed cost in session usage.
 - Fixed: Qwen Token Plan base URL.
+- Fixed: Gemini "missing a thought_signature" error after switching provider or model mid-chat.
+- Changed: chats opened in 0.7.0 can't be opened by 0.6.x.
 - Changed: sponsored suggestions ask for consent again, with updated details of what Elo receives.
 
 # 0.6.1
