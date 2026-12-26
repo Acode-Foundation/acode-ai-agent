@@ -1,4 +1,11 @@
-import { createProvider, type ApiKeyAuth, type Model, type Provider } from "@earendil-works/pi-ai";
+import {
+  createProvider,
+  type ApiKeyAuth,
+  type Model,
+  type ModelThinkingLevel,
+  type Provider,
+  type ThinkingLevelMap,
+} from "@earendil-works/pi-ai";
 import { openAICompletionsApi } from "@earendil-works/pi-ai/api/openai-completions.lazy";
 import { nativeFetch } from "../platform/nativeHttp";
 import { sanitizeModelId } from "./customModels";
@@ -32,6 +39,36 @@ const MAX_ENDPOINTS = 20;
 const MAX_MODELS = 50;
 const FETCH_TIMEOUT_MS = 8_000;
 
+export const MODEL_THINKING_LEVELS = [
+  "off",
+  "minimal",
+  "low",
+  "medium",
+  "high",
+  "xhigh",
+  "max",
+] as const satisfies readonly ModelThinkingLevel[];
+
+export const CONTEXT_WINDOW_PRESETS = [128_000, 200_000, 256_000, 512_000, 1_000_000] as const;
+export const DEFAULT_CONTEXT_WINDOW = 128_000;
+export const DEFAULT_MAX_TOKENS = 16_384;
+export const MAX_TOKEN_COUNT = 100_000_000;
+export const MAX_MODEL_ALIAS_LENGTH = 80;
+
+export type ModelTriState = "inherit" | "enabled" | "disabled";
+
+export type CustomModelOverride = {
+  /** Local alias only; the provider model id remains the routing key. */
+  displayName?: string;
+  contextWindow?: number;
+  /** Supported reasoning levels; an omitted value inherits the endpoint's capability. */
+  supportedThinkingLevels?: ModelThinkingLevel[];
+  vision?: ModelTriState;
+  toolCalling?: ModelTriState;
+};
+
+export type CustomModelOverrides = Record<string, CustomModelOverride>;
+
 export type CustomEndpoint = {
   id: string;
   name: string;
@@ -41,6 +78,8 @@ export type CustomEndpoint = {
   vision: boolean;
   reasoning: boolean;
   localCompat: boolean;
+  /** Optional per-model overrides keyed by exact model id. */
+  modelOverrides?: CustomModelOverrides;
 };
 
 export type CustomEndpointDraft = {
@@ -52,6 +91,7 @@ export type CustomEndpointDraft = {
   vision?: boolean;
   reasoning?: boolean;
   localCompat?: boolean;
+  modelOverrides?: CustomModelOverrides;
 };
 
 const RESERVED_PROVIDER_IDS = new Set<string>(BUILTIN_PROVIDER_IDS);
@@ -173,6 +213,113 @@ export function parseOpenAIModelIds(payload: unknown): string[] {
   );
 }
 
+function validTokenCount(value: unknown): value is number {
+  return Number.isInteger(value) && (value as number) > 0 && (value as number) <= MAX_TOKEN_COUNT;
+}
+
+function normalizeTriState(value: unknown): ModelTriState | undefined {
+  return value === "inherit" || value === "enabled" || value === "disabled" ? value : undefined;
+}
+
+function normalizeThinkingLevels(value: unknown): ModelThinkingLevel[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const selected = new Set(
+    value.filter((level): level is ModelThinkingLevel =>
+      MODEL_THINKING_LEVELS.includes(level as ModelThinkingLevel),
+    ),
+  );
+  if (!selected.size) return undefined;
+  return MODEL_THINKING_LEVELS.filter((level) => selected.has(level));
+}
+
+/** Validate one model override, returning a user-facing message when impossible. */
+export function modelOverrideError(override: CustomModelOverride): string | undefined {
+  if (override.contextWindow !== undefined && !validTokenCount(override.contextWindow))
+    return "Context window must be a positive whole number.";
+  if (
+    override.displayName !== undefined &&
+    override.displayName.trim().length > MAX_MODEL_ALIAS_LENGTH
+  )
+    return `Display name must be ${MAX_MODEL_ALIAS_LENGTH} characters or fewer.`;
+  return undefined;
+}
+
+export function parseCustomModelOverride(value: unknown): CustomModelOverride | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const record = value as Record<string, unknown>;
+  const override: CustomModelOverride = {};
+  if (typeof record.displayName === "string") {
+    const displayName = record.displayName.trim().slice(0, MAX_MODEL_ALIAS_LENGTH);
+    if (displayName) override.displayName = displayName;
+  }
+  if (validTokenCount(record.contextWindow)) override.contextWindow = record.contextWindow;
+  const levels = normalizeThinkingLevels(record.supportedThinkingLevels);
+  if (levels) override.supportedThinkingLevels = levels;
+  const vision = normalizeTriState(record.vision);
+  if (vision) override.vision = vision;
+  const toolCalling = normalizeTriState(record.toolCalling);
+  if (toolCalling) override.toolCalling = toolCalling;
+  return Object.keys(override).length ? override : undefined;
+}
+
+export function parseCustomModelOverrides(value: unknown): CustomModelOverrides {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return {};
+  const parsed: CustomModelOverrides = {};
+  for (const [rawId, rawOverride] of Object.entries(value as Record<string, unknown>)) {
+    const id = sanitizeModelId(rawId);
+    if (!id) continue;
+    const override = parseCustomModelOverride(rawOverride);
+    if (override) parsed[id] = override;
+  }
+  return parsed;
+}
+
+export function assertValidModelOverride(override: CustomModelOverride): void {
+  const error = modelOverrideError(override);
+  if (error) throw new Error(error);
+}
+
+export function applyCustomEndpointModelOverride(
+  endpoint: CustomEndpoint,
+  model: Model<"openai-completions">,
+): Model<"openai-completions"> & { supportsTools: boolean; customThinkingLevels?: boolean } {
+  const override = endpoint.modelOverrides?.[model.id];
+  if (!override) return { ...model, supportsTools: true };
+  const vision =
+    override.vision === "enabled" ? true : override.vision === "disabled" ? false : endpoint.vision;
+  const levels = override.supportedThinkingLevels;
+  const reasoning = levels ? levels.some((level) => level !== "off") : model.reasoning;
+  let thinkingLevelMap: ThinkingLevelMap | undefined = model.thinkingLevelMap;
+  if (levels) {
+    const map: ThinkingLevelMap = {};
+    for (const level of MODEL_THINKING_LEVELS) {
+      if (!levels.includes(level)) map[level] = null;
+      else if (level === "xhigh" || level === "max") map[level] = level;
+    }
+    thinkingLevelMap = map;
+  }
+  const compat =
+    levels && reasoning && endpoint.localCompat
+      ? { ...(model.compat ?? LOCAL_OPENAI_COMPAT), supportsReasoningEffort: true }
+      : model.compat;
+  return {
+    ...model,
+    name: override.displayName ?? model.name,
+    contextWindow: override.contextWindow ?? model.contextWindow,
+    reasoning,
+    thinkingLevelMap,
+    input: vision ? ["text", "image"] : ["text"],
+    ...(override.vision !== undefined ? { inputModalitiesKnown: true } : {}),
+    compat,
+    supportsTools: override.toolCalling !== "disabled",
+    ...(levels ? { customThinkingLevels: true } : {}),
+  };
+}
+
+export function modelAllowsTools(model: Model<any> | undefined): boolean {
+  return !model || (model as Model<any> & { supportsTools?: boolean }).supportsTools !== false;
+}
+
 export function sanitizeCustomEndpoint(
   value: unknown,
   taken: Iterable<string> = [],
@@ -190,6 +337,7 @@ export function sanitizeCustomEndpoint(
     existingId && ![...taken].includes(existingId)
       ? existingId
       : allocateProviderId(name, taken, existingId);
+  const modelOverrides = parseCustomModelOverrides(record.modelOverrides);
   return {
     id,
     name,
@@ -199,6 +347,7 @@ export function sanitizeCustomEndpoint(
     vision: record.vision !== false,
     reasoning: record.reasoning !== false,
     localCompat: record.localCompat !== false,
+    ...(Object.keys(modelOverrides).length ? { modelOverrides } : {}),
   };
 }
 
@@ -231,6 +380,11 @@ export function finalizeCustomEndpoint(
   if (draft.id && !current) throw new Error("That custom endpoint no longer exists.");
   const id = current?.id ?? allocateProviderId(name, taken, draft.id);
   if (isReservedProviderId(id)) throw new Error("That name is reserved for a built-in provider.");
+  const sourceOverrides =
+    draft.modelOverrides !== undefined
+      ? parseCustomModelOverrides(draft.modelOverrides)
+      : parseCustomModelOverrides(current?.modelOverrides);
+  for (const override of Object.values(sourceOverrides)) assertValidModelOverride(override);
   return {
     id,
     name,
@@ -240,6 +394,7 @@ export function finalizeCustomEndpoint(
     vision: draft.vision !== false,
     reasoning: draft.reasoning !== false,
     localCompat: draft.localCompat !== false,
+    ...(Object.keys(sourceOverrides).length ? { modelOverrides: sourceOverrides } : {}),
   };
 }
 
@@ -296,7 +451,7 @@ export function customEndpointModel(
   modelId: string,
 ): Model<"openai-completions"> {
   const id = sanitizeModelId(modelId) ?? modelId;
-  return {
+  const base: Model<"openai-completions"> = {
     id,
     name: id,
     api: "openai-completions",
@@ -305,10 +460,11 @@ export function customEndpointModel(
     reasoning: endpoint.reasoning,
     input: endpoint.vision ? ["text", "image"] : ["text"],
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-    contextWindow: 128_000,
-    maxTokens: 16_384,
+    contextWindow: DEFAULT_CONTEXT_WINDOW,
+    maxTokens: DEFAULT_MAX_TOKENS,
     compat: endpoint.localCompat ? { ...LOCAL_OPENAI_COMPAT } : undefined,
   };
+  return applyCustomEndpointModelOverride(endpoint, base);
 }
 
 export function createOpenAICompatibleProvider(

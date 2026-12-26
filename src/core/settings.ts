@@ -38,6 +38,7 @@ export const DEFAULT_SETTINGS: AgentSettings = {
   activeChatId: "",
   customModels: {},
   customEndpoints: [],
+  subagentModels: {},
 };
 
 export class SettingsStore {
@@ -55,7 +56,28 @@ export class SettingsStore {
       customEndpoints: this.#value.customEndpoints.map((endpoint) => ({
         ...endpoint,
         models: [...endpoint.models],
+        ...(endpoint.modelOverrides
+          ? {
+              modelOverrides: Object.fromEntries(
+                Object.entries(endpoint.modelOverrides).map(([id, override]) => [
+                  id,
+                  {
+                    ...override,
+                    ...(override.supportedThinkingLevels
+                      ? { supportedThinkingLevels: [...override.supportedThinkingLevels] }
+                      : {}),
+                  },
+                ]),
+              ),
+            }
+          : {}),
       })),
+      subagentModels: Object.fromEntries(
+        Object.entries(this.#value.subagentModels).map(([profile, config]) => [
+          profile,
+          { ...config },
+        ]),
+      ),
       globalSkillRoots: [...this.#value.globalSkillRoots],
     };
   }

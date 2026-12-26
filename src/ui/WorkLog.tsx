@@ -32,6 +32,7 @@ import { Collapse, RotateIcon } from "./Collapse";
 import { Markdown } from "./markdown";
 import { ErrorNotice } from "./ErrorNotice";
 import type { WorkspaceInfo } from "../core/types";
+import type { SubagentDetails } from "../session/subagents";
 import { openCustomTab } from "../platform/authTab";
 import { openWorkspaceFile } from "../platform/editorNavigation";
 import { loadDiffViewRuntime } from "../platform/pluginAssets";
@@ -297,6 +298,18 @@ function SubagentCard({
   const agent = entry.args?.agent === "general" ? "General" : "Explore";
   const task = typeof entry.args?.task === "string" ? entry.args.task : (entry.detail ?? "");
   const state = running ? "Working" : subagentState(entry);
+  const details =
+    entry.details && typeof entry.details === "object"
+      ? (entry.details as SubagentDetails)
+      : undefined;
+  const modelId = typeof details?.modelId === "string" ? details.modelId : undefined;
+  const modelLabel = modelId
+    ? `${typeof details?.providerId === "string" ? `${details.providerId}/` : ""}${modelId}`
+    : undefined;
+  const thinkingLevel =
+    typeof details?.thinkingLevel === "string" ? details.thinkingLevel : undefined;
+  const thinkingNotice =
+    typeof details?.thinkingNotice === "string" ? details.thinkingNotice : undefined;
   const report = state === "Done" ? entry.output?.trim() : undefined;
   // Pi wraps tool failures in a <harness> block; a stop needs no reason, a failure a short one.
   const failure =
@@ -307,8 +320,8 @@ function SubagentCard({
           .trim()
       : undefined;
   const meta = running
-    ? entry.output || "Starting"
-    : [state, took(entry.durationMs)].filter(Boolean).join(" · ");
+    ? [entry.output || "Starting", modelLabel].filter(Boolean).join(" · ")
+    : [state, modelLabel, took(entry.durationMs)].filter(Boolean).join(" · ");
   const toggle = () =>
     setOpen((current) => {
       workRowOpen.set(key, !current);
@@ -357,6 +370,17 @@ function SubagentCard({
       <Collapse open={open}>
         <div class="agent-run-body">
           <p class="agent-run-fulltask">{task}</p>
+          {modelLabel && (
+            <p class="agent-run-model">
+              Model: {modelLabel}
+              {thinkingLevel ? ` · Thinking ${thinkingLevel}` : ""}
+            </p>
+          )}
+          {thinkingNotice && (
+            <p class="custom-model-warning config-warning" role="status">
+              {thinkingNotice}
+            </p>
+          )}
           {report && (
             <div class="agent-run-report">
               <Markdown text={report} workspace={workspace} />
