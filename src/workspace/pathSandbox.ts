@@ -70,6 +70,17 @@ export function workspaceId(rootUri: string): string {
   return hash.toString(36).padStart(13, "0");
 }
 
+/**
+ * One spelling for a folder's root URI, so two saved at different times can be compared: no
+ * credentials, no trailing slash, and iOS's `/private/var` alias folded into `/var`.
+ * `workspaceId` keeps hashing the URI as given.
+ */
+export function rootKey(rootUri: string): string {
+  return stripCredentials(rootUri)
+    .replace(/\/+$/, "")
+    .replace(/^file:\/\/\/private\/var\//, "file:///var/");
+}
+
 /** Turn a native file-index record into a workspace-relative POSIX path. */
 export function workspaceRelativeFromIndex(
   entry: { path?: string; url?: string; uri?: string; name?: string },

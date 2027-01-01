@@ -17,7 +17,7 @@ import { openAgentDatabase } from "../src/platform/idbFileSystem";
 import type { ProviderRegistry } from "../src/providers/providerRegistry";
 import { AgentSession, type AgentSessionSnapshot } from "../src/session/agentSession";
 import { ChatStore, type ChatMeta } from "../src/session/chatStore";
-import { fromPiSessionJsonl } from "../src/session/history";
+import { fromPiSessionJsonl, storageIsBlank } from "../src/session/history";
 import { createSessionTools } from "../src/session/sessionTools";
 import { createCodemodeTool } from "../src/codemode/createCodemodeTool";
 import type { AcodeWorkspace } from "../src/workspace/acodeWorkspace";
@@ -172,6 +172,55 @@ test("runs a prompt through Pi and reopens the chat from IndexedDB", async () =>
     "assistant",
   ]);
   expect(reopened.session.snapshot.recovery).toBeUndefined();
+});
+
+test("a chat is blank until something happens in it", async () => {
+  const env = environment();
+  const blank = (id: string) =>
+    env.store.readStorage(id, (storage) => storageIsBlank(storage, BACKGROUND_CONTEXT));
+
+  await env.store.save(env.newMeta("never-opened"));
+  expect(await blank("never-opened")).toBe(true);
+
+  await env.store.save(env.newMeta("opened"));
+  const opened = await env.open(env.store.get("opened")!);
+  expect(opened.session.blank).toBe(true);
+  expect(await blank("opened")).toBe(true);
+  await opened.session.dispose();
+  expect(await blank("opened")).toBe(true);
+
+  await env.store.save(env.newMeta("tasks"));
+  const tasks = await env.open(env.store.get("tasks")!);
+  tasks.session.addTask("Ship the fix");
+  expect(tasks.session.blank).toBe(false);
+  await tasks.session.dispose();
+  expect(await blank("tasks")).toBe(false);
+
+  // A prompt of only an image leaves the title as it was, but the chat is not blank.
+  await env.store.save(env.newMeta("image"));
+  const image = await env.open(env.store.get("image")!);
+  env.faux.setResponses([fauxAssistantMessage("A cat.")]);
+  await image.session.prompt("", "steer", [
+    { type: "image", data: "iVBORw0KGgo=", mimeType: "image/png" },
+  ]);
+  expect(image.session.blank).toBe(false);
+  await settle(image.session, idle);
+  expect(env.store.get("image")?.title).toBe("New chat");
+  expect(image.session.blank).toBe(false);
+  await image.session.dispose();
+  expect(await blank("image")).toBe(false);
+});
+
+test("a session closed for deletion does not save its chat back", async () => {
+  const env = environment();
+  const meta = env.newMeta("chat-gone");
+  await env.store.save(meta);
+  const { session } = await env.open(meta);
+  await session.dispose();
+  await env.store.remove("chat-gone");
+  await session.rename("Back from the dead").catch(() => undefined);
+  await session.applyModel({ providerId: "faux", modelId: "faux-b", thinkingLevel: "off" });
+  expect(env.store.get("chat-gone")).toBeUndefined();
 });
 
 test("names the chat when the prompt is sent, before the run settles", async () => {

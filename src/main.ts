@@ -162,6 +162,12 @@ class AcodeAiAgentPlugin {
     file.onfocus = () => {
       const targetId = record.binding.chatId;
       if (!targetId || controller.state.activeChatId === targetId) return;
+      if (!controller.hasChat(targetId)) {
+        // The tab's chat was deleted while another tab was in front: show the open chat.
+        record.binding.chatId = controller.state.activeChatId;
+        this.#setTabTitle(record);
+        return;
+      }
       void controller.selectChat(targetId).catch((error) => {
         acode.pushNotification(
           plugin.name,

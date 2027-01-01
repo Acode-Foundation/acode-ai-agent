@@ -1,3 +1,4 @@
+import { BACKGROUND_CONTEXT as context } from "@earendil-works/chord/context";
 import type { AuthEvent, AuthPrompt, ImageContent, Model, Provider } from "@earendil-works/pi-ai";
 import type { ToolRegistration } from "@earendil-works/pi-durable";
 import type { ToolExposure } from "../tools/toolSearch";
@@ -27,10 +28,16 @@ import { collectPromptImages } from "../platform/promptImages";
 import { MutationGate } from "../permissions/mutationGate";
 import { closeAuthTab, openAuthTab } from "../platform/authTab";
 import { PortableCredentialStore } from "../platform/credentials";
+import {
+  currentUri,
+  pathReplacements,
+  previousUris,
+  type PathReplacement,
+} from "../platform/hostPaths";
 import { SIGN_IN_SUSPENDED } from "../providers/portableOAuth";
 import { createModelCatalogStore } from "../platform/modelCatalogStore";
 import { ChatStore, createChatId, type ChatMeta } from "../session/chatStore";
-import { fromPiSessionJsonl } from "../session/history";
+import { fromPiSessionJsonl, storageIsBlank } from "../session/history";
 import { ProviderRegistry } from "../providers/providerRegistry";
 import { AgentSession, type RevertResult } from "../session/agentSession";
 import { pickGlobalSkillsFolder } from "../session/workspaceResources";
@@ -46,6 +53,7 @@ import { sanitizeModelId } from "../providers/customModels";
 import { clampThinkingLevel } from "../providers/thinkingLevels";
 import { AcodeWorkspace } from "../workspace/acodeWorkspace";
 import { searchWorkspaceFiles, type MentionFile } from "../workspace/fileMentions";
+import { rootKey, stripCredentials, workspaceId } from "../workspace/pathSandbox";
 import { getAvailableWorkspaces, subscribeToSidebarFolders } from "../workspace/sidebarFolders";
 import { subscribeToSourceFiles } from "../workspace/sourceFile";
 
@@ -62,8 +70,18 @@ export class AgentController {
   #activeId?: string;
   #uiUnsubscribers: Array<() => void> = [];
   #hostUnsubscribers: Array<() => void> = [];
-  #workspaceSelection: Promise<void> = Promise.resolve();
-  #chatSelection: Promise<void> = Promise.resolve();
+  /** Opening, creating and removing chats run one at a time, in the order they were asked for. */
+  #selection: Promise<unknown> = Promise.resolve();
+  /** Folders the host has moved since their URIs were saved; asked for once. */
+  #moves?: Promise<PathReplacement[]>;
+  #pruning: Promise<void> = Promise.resolve();
+  /** Chats a prompt is on its way into, with how many; they hold nothing yet but are in use. */
+  #sending = new Map<string, number>();
+  /** Startup has picked its chat; until then folder events must not pick one. */
+  #started = false;
+  /** A folder event came during startup and is applied once startup is done. */
+  #syncSkipped = false;
+  #disposed = false;
   #authAbort?: AbortController;
   #authTabAbort?: AbortController;
   #startup?: Promise<void>;
@@ -155,7 +173,12 @@ export class AgentController {
     try {
       await this.#initialize();
     } finally {
+      this.#started = true;
       started();
+      if (this.#syncSkipped && !this.#disposed)
+        void this.#syncWorkspaces().catch((error) => {
+          console.warn("AI Agent folders could not be refreshed", error);
+        });
     }
   }
 
@@ -182,6 +205,7 @@ export class AgentController {
       });
     } else if (pending) await this.credentials.clearPendingSignIn("openrouter", pending.state);
     await this.#sessionStore.hydrate();
+    await this.#followMovedFolders();
     try {
       await this.providers.restoreCatalogs();
     } catch (error) {
@@ -201,11 +225,23 @@ export class AgentController {
       });
     }
     const workspaces = this.workspaces;
-    const selected =
-      workspaces.find((workspace) => workspace.id === this.settings.value.activeWorkspaceId) ??
-      workspaces[0];
+    // Back to the chat that was open, not whichever one in its folder changed last.
+    const last = this.#sessionStore.get(this.settings.value.activeChatId);
+    let restored = false;
+    if (last && workspaces.some((workspace) => workspace.id === last.workspaceId)) {
+      try {
+        await this.selectChat(last.id);
+        restored = true;
+      } catch (error) {
+        console.warn("The last open AI chat could not be restored", error);
+      }
+    }
+    const selected = restored
+      ? undefined
+      : (workspaces.find((workspace) => workspace.id === this.settings.value.activeWorkspaceId) ??
+        workspaces[0]);
     if (selected) await this.selectWorkspace(selected.id);
-    else {
+    else if (!restored) {
       this.#state = {
         ...this.#state,
         status: "ready",
@@ -216,6 +252,7 @@ export class AgentController {
     }
     const { providerId, modelId } = this.#model();
     void this.#refreshProviderModel(providerId, modelId);
+    void this.#pruneBlankChats();
   }
 
   async send(
@@ -226,25 +263,34 @@ export class AgentController {
     const prompt = text.trim();
     const session = this.#activeSession();
     if (!session) throw new Error("Open a project folder before starting the agent.");
-    const attached = await collectPromptImages(
-      prompt,
-      images ?? [],
-      session.workspace,
-      this.settings.value.imageAutoResize,
-    );
-    if (this.settings.value.blockImages && attached.length)
-      throw new Error("Images are blocked in Pi settings.");
-    if (!prompt && !attached.length) return;
-    const { providerId } = session.model;
-    if (!(await this.providers.models.checkAuth(providerId)))
-      throw new Error(`Add a ${providerId} credential before sending a message.`);
+    // From here the chat is in use, though nothing is stored until the prompt is submitted.
+    const sending = session.id;
+    this.#sending.set(sending, (this.#sending.get(sending) ?? 0) + 1);
     try {
-      await session.prompt(prompt, mode, attached);
-    } catch (error) {
-      this.#state.error = error instanceof Error ? error.message : String(error);
-      this.#state.status = "error";
-      this.#emit();
-      throw error;
+      const attached = await collectPromptImages(
+        prompt,
+        images ?? [],
+        session.workspace,
+        this.settings.value.imageAutoResize,
+      );
+      if (this.settings.value.blockImages && attached.length)
+        throw new Error("Images are blocked in Pi settings.");
+      if (!prompt && !attached.length) return;
+      const { providerId } = session.model;
+      if (!(await this.providers.models.checkAuth(providerId)))
+        throw new Error(`Add a ${providerId} credential before sending a message.`);
+      try {
+        await session.prompt(prompt, mode, attached);
+      } catch (error) {
+        this.#state.error = error instanceof Error ? error.message : String(error);
+        this.#state.status = "error";
+        this.#emit();
+        throw error;
+      }
+    } finally {
+      const left = (this.#sending.get(sending) ?? 1) - 1;
+      if (left > 0) this.#sending.set(sending, left);
+      else this.#sending.delete(sending);
     }
   }
 
@@ -395,9 +441,11 @@ export class AgentController {
     const { entries, restoredText } = await session.historyUntil(targetId);
     if (!entries.length && !targetId) throw new Error("There is no conversation to clone yet.");
     const tasks = session.taskSnapshot();
-    await this.#openChat(createChatId(), workspace, {
-      title: `${session.title} (${targetId ? "fork" : "clone"})`,
-    });
+    await this.#serialize(() =>
+      this.#openChat(createChatId(), workspace, {
+        title: `${session.title} (${targetId ? "fork" : "clone"})`,
+      }),
+    );
     const created = this.#activeSession();
     await created?.importHistory(entries);
     created?.restoreTasks(tasks);
@@ -418,9 +466,11 @@ export class AgentController {
       throw error;
     }
     const entries = fromPiSessionJsonl(await acode.fsOperation(picked.url).readFile("utf-8"));
-    await this.#openChat(createChatId(), workspace, {
-      title: picked.name.replace(/\.(?:jsonl?|txt)$/i, "") || "Imported session",
-    });
+    await this.#serialize(() =>
+      this.#openChat(createChatId(), workspace, {
+        title: picked.name.replace(/\.(?:jsonl?|txt)$/i, "") || "Imported session",
+      }),
+    );
     await this.#activeSession()?.importHistory(entries);
   }
 
@@ -462,56 +512,242 @@ export class AgentController {
     }
   }
 
-  async newConversation(workspaceId?: string): Promise<void> {
+  /** Start a chat in a workspace. A chat nothing has happened in yet is kept, not duplicated. */
+  newConversation(workspaceId?: string): Promise<void> {
+    return this.#serialize(() => this.#newConversation(workspaceId));
+  }
+
+  async #newConversation(workspaceId?: string): Promise<void> {
     const workspace = workspaceId
       ? this.workspaces.find((item) => item.id === workspaceId)
       : this.#state.workspace;
     if (!workspace) throw new Error("Open a project folder before starting the agent.");
-    await this.#openChat(createChatId(), workspace);
+    const active = this.#activeSession();
+    if (active?.workspace.info.id === workspace.id && (await this.#isBlank(active.id))) {
+      this.#emit();
+      return;
+    }
+    await this.#openChat(createChatId(), workspace, {});
+    void this.#pruneBlankChats();
+  }
+
+  /**
+   * Whether nothing has happened in a chat. The title alone proves nothing (a prompt of only
+   * images leaves it unchanged), and neither does what an open chat shows (its other
+   * branches may hold messages), so the chat's storage is read. Unreadable counts as used.
+   */
+  async #isBlank(chatId: string): Promise<boolean> {
+    const used = () => this.#sending.has(chatId) || this.#sessions.get(chatId)?.blank === false;
+    if (used() || this.#sessionStore.get(chatId)?.title !== "New chat") return false;
+    const stored = await this.#sessionStore
+      .readStorage(chatId, (storage) => storageIsBlank(storage, context))
+      .catch(() => false);
+    // A prompt may have arrived while the storage was read.
+    return stored && !used();
   }
 
   async refreshWorkspaces(): Promise<void> {
     await this.#syncWorkspaces();
   }
 
+  /** Whether a chat with this id is stored or open. */
+  hasChat(chatId: string): boolean {
+    return this.#sessions.has(chatId) || this.#sessionStore.get(chatId) !== undefined;
+  }
+
   selectChat(chatId: string): Promise<void> {
-    const select = () => this.#selectChat(chatId);
-    const pending = this.#chatSelection.then(select, select);
-    this.#chatSelection = pending.catch(() => undefined);
-    return pending;
+    return this.#serialize(() => this.#selectChat(chatId));
   }
 
   async #selectChat(chatId: string): Promise<void> {
     await this.#sessionStore.hydrate();
-    const meta = this.#sessionStore.get(chatId);
     const workspaceId =
-      this.#sessions.get(chatId)?.workspace.info.id ??
-      meta?.workspaceId ??
-      this.#state.workspace?.id;
+      this.#sessions.get(chatId)?.workspace.info.id ?? this.#sessionStore.get(chatId)?.workspaceId;
+    // An id nothing is stored under is a deleted chat; opening it must not make a new one.
     if (!workspaceId) throw new Error("That chat is no longer available.");
     const info = this.workspaces.find((workspace) => workspace.id === workspaceId);
     if (!info) throw new Error("Open the workspace for this chat first.");
     await this.#openChat(chatId, info);
   }
 
-  async deleteChat(chatId: string): Promise<void> {
-    await this.#sessionStore.hydrate();
+  deleteChat(chatId: string): Promise<void> {
+    return this.#serialize(async () => {
+      await this.#sessionStore.hydrate();
+      await this.#closeSession(chatId);
+      await this.#sessionStore.remove(chatId);
+      this.sponsorBudget.forgetChat(chatId);
+      if (this.#activeId !== chatId) {
+        this.#emit();
+        return;
+      }
+      this.#activeId = undefined;
+      try {
+        await this.#openNextChat();
+      } catch (error) {
+        // The chat is deleted either way; show that, not its last messages.
+        this.#unbindUi();
+        this.#applyActiveSnapshot();
+        throw error;
+      }
+    });
+  }
+
+  /**
+   * After the open chat is deleted: another chat of an open folder, else a new one. Part of
+   * the delete, so a chat the user picks meanwhile opens after it and stays.
+   */
+  async #openNextChat(): Promise<void> {
+    const workspaces = this.workspaces;
+    const current = workspaces.find((workspace) => workspace.id === this.#state.workspace?.id);
+    const chats = this.#sessionStore
+      .list()
+      .filter((chat) => workspaces.some((workspace) => workspace.id === chat.workspaceId));
+    const next = chats.find((chat) => chat.workspaceId === current?.id) ?? chats[0];
+    if (next) {
+      try {
+        await this.#selectChat(next.id);
+        return;
+      } catch (error) {
+        console.warn("The next AI chat could not be opened", error);
+      }
+    }
+    const workspace = current ?? workspaces[0];
+    if (workspace) {
+      await this.#newConversation(workspace.id);
+      return;
+    }
+    this.#unbindUi();
+    this.#state = { ...this.#state, workspace: undefined };
+    this.#applyActiveSnapshot();
+  }
+
+  /** Close a chat's session, if it has one open. Its stored chat is untouched. */
+  async #closeSession(chatId: string): Promise<void> {
     const session = this.#sessions.get(chatId);
     this.#sessionListeners.get(chatId)?.();
     this.#sessionListeners.delete(chatId);
     this.#sessions.delete(chatId);
     await session?.dispose();
+  }
+
+  #serialize<T>(task: () => Promise<T>): Promise<T> {
+    const run = () => {
+      if (this.#disposed) throw new Error("The AI Agent was closed.");
+      return task();
+    };
+    const pending = this.#selection.then(run, run);
+    this.#selection = pending.catch(() => undefined);
+    return pending;
+  }
+
+  /**
+   * Point saved folder URIs at where the host has moved the folders, then give each chat of a
+   * moved folder its workspace back.
+   */
+  async #followMovedFolders(): Promise<void> {
+    const moves = await this.#movedFolders();
+    const roots = this.settings.value.globalSkillRoots;
+    const moved = [...new Set(roots.map((root) => currentUri(root, moves)))];
+    if (moved.length !== roots.length || moved.some((root, index) => root !== roots[index]))
+      this.settings.update({ globalSkillRoots: moved });
+    await this.#rehomeChats();
+  }
+
+  #movedFolders(): Promise<PathReplacement[]> {
+    this.#moves ??= pathReplacements(undefined, (late) => {
+      // The host answered after startup stopped waiting: use the answer now.
+      if (this.#disposed || !late.length) return;
+      this.#moves = Promise.resolve(late);
+      void this.#serialize(() => this.#followMovedFolders())
+        .then(() => this.#emit())
+        .catch((error) => console.warn("AI chats could not follow their moved folders", error));
+    }).catch(() => []);
+    return this.#moves;
+  }
+
+  /**
+   * A workspace id is a hash of the folder's URI, so a chat whose folder got a new URI
+   * belongs to no open workspace: it cannot be opened, and its folder looks like one with no
+   * chats. Re-link such chats to the open folder that is the same folder: the one the saved
+   * root points at once the host's moves are applied, or, for a chat stored before roots were
+   * saved, the one whose earlier URIs reproduce the chat's id. Never by folder name.
+   */
+  async #rehomeChats(): Promise<void> {
+    await this.#sessionStore.hydrate();
+    const moves = await this.#movedFolders();
+    const workspaces = this.workspaces.map((info) => ({
+      info,
+      root: stripCredentials(info.rootUri),
+      key: rootKey(info.rootUri),
+      earlierIds: undefined as Set<string> | undefined,
+    }));
+    // A chat that cannot be re-linked now is tried again next time; it must not stop startup.
+    const update = (chat: ChatMeta, patch: Partial<ChatMeta>) =>
+      this.#sessionStore
+        .update(chat.id, patch)
+        .catch((error) => console.warn("An AI chat could not be linked to its folder", error));
+    for (const chat of this.#sessionStore.list()) {
+      // An open session writes its own copy of the row back; it is re-linked when next opened.
+      if (this.#sessions.has(chat.id)) continue;
+      const open = workspaces.find((workspace) => workspace.info.id === chat.workspaceId);
+      if (open) {
+        if (chat.workspaceRoot !== open.root) await update(chat, { workspaceRoot: open.root });
+        continue;
+      }
+      const saved = chat.workspaceRoot;
+      const home = workspaces.find((workspace) => {
+        if (saved !== undefined) return rootKey(currentUri(saved, moves)) === workspace.key;
+        workspace.earlierIds ??= new Set(
+          earlierSpellings(workspace.info.rootUri, moves).map(workspaceId),
+        );
+        return workspace.earlierIds.has(chat.workspaceId);
+      });
+      if (home)
+        await update(chat, {
+          workspaceId: home.info.id,
+          workspaceName: home.info.name,
+          workspaceRoot: home.root,
+        });
+    }
+  }
+
+  /**
+   * Delete chats nothing ever happened in, except the one on screen. Every chat is stored as
+   * soon as it opens, so without this each abandoned one stays in the list for good.
+   */
+  #pruneBlankChats(): Promise<void> {
+    const prune = async () => {
+      let removed = 0;
+      try {
+        for (const chat of this.#sessionStore.list()) {
+          if (this.#disposed) return;
+          if (chat.title !== "New chat") continue;
+          try {
+            if (await this.#serialize(() => this.#removeIfBlank(chat.id))) removed += 1;
+          } catch (error) {
+            if (!this.#disposed) console.warn("An unused AI chat could not be removed", error);
+          }
+        }
+      } finally {
+        if (removed && !this.#disposed) this.#emit();
+      }
+    };
+    this.#pruning = this.#pruning.then(prune, prune);
+    return this.#pruning;
+  }
+
+  async #removeIfBlank(chatId: string): Promise<boolean> {
+    if (chatId === this.#activeId || !(await this.#isBlank(chatId)) || this.#disposed) return false;
+    await this.#closeSession(chatId);
     await this.#sessionStore.remove(chatId);
     this.sponsorBudget.forgetChat(chatId);
-    if (this.#activeId === chatId) {
-      this.#activeId = undefined;
-      const next = this.#sessionStore.list()[0];
-      if (next) await this.selectChat(next.id);
-      else if (this.#state.workspace) await this.newConversation();
-      else this.#emit();
-      return;
-    }
-    this.#emit();
+    return true;
+  }
+
+  /** Resolves once queued chat work and the cleanup of unused chats have finished. */
+  async idle(): Promise<void> {
+    await this.#pruning;
+    await this.#selection;
   }
 
   setPermissionMode(mode: PermissionMode): void {
@@ -539,21 +775,20 @@ export class AgentController {
   }
 
   selectWorkspace(workspaceIdOrUri: string): Promise<void> {
-    const select = () => this.#selectWorkspace(workspaceIdOrUri);
-    const pending = this.#workspaceSelection.then(select, select);
-    this.#workspaceSelection = pending.catch(() => undefined);
-    return pending;
+    return this.#serialize(() => this.#selectWorkspace(workspaceIdOrUri));
   }
 
   async #selectWorkspace(workspaceIdOrUri: string): Promise<void> {
-    await this.#sessionStore.hydrate();
+    // A folder opened since startup may be one whose chats are filed under an earlier URI.
+    await this.#rehomeChats();
     const info = this.workspaces.find(
       (workspace) => workspace.id === workspaceIdOrUri || workspace.rootUri === workspaceIdOrUri,
     );
     if (!info) throw new Error("The selected Acode workspace is no longer open.");
     this.settings.update({ activeWorkspaceId: info.id });
     const existing = this.#sessionStore.list().find((item) => item.workspaceId === info.id);
-    await this.#openChat(existing?.id ?? createChatId(), info);
+    if (existing) await this.#openChat(existing.id, info);
+    else await this.#openChat(createChatId(), info, {});
   }
 
   listProviders() {
@@ -958,6 +1193,7 @@ export class AgentController {
     // Keep a pending browser sign-in so the next plugin load can still receive its callback.
     this.#authAbort?.abort(SIGN_IN_SUSPENDED);
     for (const unsubscribe of this.#hostUnsubscribers.splice(0)) unsubscribe();
+    this.#disposed = true;
     await this.#disposeAllSessions();
     this.changes.clear();
   }
@@ -1139,28 +1375,36 @@ export class AgentController {
     }));
   }
 
+  /**
+   * Show a chat. One that is not stored yet is created only when `create` is given; any
+   * other unknown id is a deleted chat (`#selectChat` rejects those first; this is the backstop).
+   */
   async #openChat(
     chatId: string,
     info: WorkspaceInfo,
-    create: Partial<Pick<ChatMeta, "title">> = {},
+    create?: Partial<Pick<ChatMeta, "title">>,
   ): Promise<void> {
-    this.#unbindUi();
-    this.settings.update({ activeWorkspaceId: info.id, activeChatId: chatId });
     let session = this.#sessions.get(chatId);
     if (!session) {
       await this.#sessionStore.hydrate();
+      const workspaceRoot = stripCredentials(info.rootUri);
       let meta = this.#sessionStore.get(chatId);
+      const created = !meta;
       if (!meta) {
+        if (!create) throw new Error("That chat is no longer available.");
         const now = Date.now();
         meta = {
           id: chatId,
           title: create.title ?? "New chat",
           workspaceId: info.id,
           workspaceName: info.name,
+          workspaceRoot,
           createdAt: now,
           updatedAt: now,
         };
         await this.#sessionStore.save(meta);
+      } else if (meta.workspaceId === info.id && meta.workspaceRoot !== workspaceRoot) {
+        meta = (await this.#sessionStore.update(chatId, { workspaceRoot })) ?? meta;
       }
       session = new AgentSession({
         meta,
@@ -1181,13 +1425,18 @@ export class AgentController {
       );
       try {
         await session.initialize();
+        if (this.#disposed) throw new Error("The AI Agent was closed.");
       } catch (error) {
-        this.#sessionListeners.get(chatId)?.();
-        this.#sessionListeners.delete(chatId);
-        this.#sessions.delete(chatId);
+        await this.#closeSession(chatId).catch(() => undefined);
+        // A chat that never opened has nothing in it; leaving its row would list a dead chat.
+        if (created) await this.#sessionStore.remove(chatId).catch(() => undefined);
+        this.#emit();
         throw error;
       }
     }
+    // The chat on screen stays bound and remembered until the next one has opened.
+    this.#unbindUi();
+    this.settings.update({ activeWorkspaceId: info.id, activeChatId: chatId });
     this.#activeId = chatId;
     this.#uiUnsubscribers = [
       session.mutationGate.changes.subscribe((approval) => {
@@ -1259,6 +1508,13 @@ export class AgentController {
   }
 
   async #syncWorkspaces(): Promise<void> {
+    await this.#serialize(() => this.#rehomeChats());
+    // Startup opens the chat that was last open; picking a folder here first would replace it.
+    if (!this.#started) {
+      this.#syncSkipped = true;
+      this.#emit();
+      return;
+    }
     const workspaces = this.workspaces;
     const currentId = this.#state.workspace?.id;
     if (currentId && !workspaces.some((workspace) => workspace.id === currentId)) {
@@ -1285,6 +1541,19 @@ export class AgentController {
     this.#sessions.clear();
     this.#activeId = undefined;
   }
+}
+
+/**
+ * Every URI a folder may have been opened under: as given, as the host spells it now, and under
+ * each place the host had it before. Acode opens one folder with or without a trailing slash,
+ * depending on the way in, so each comes in both forms.
+ */
+function earlierSpellings(rootUri: string, moves: readonly PathReplacement[]): string[] {
+  const current = currentUri(rootUri, moves);
+  const uris = [rootUri, current, ...previousUris(current, moves)];
+  return [
+    ...new Set(uris.flatMap((uri) => [uri.replace(/\/+$/, ""), `${uri.replace(/\/+$/, "")}/`])),
+  ];
 }
 
 export type SlashCommandExecution = {

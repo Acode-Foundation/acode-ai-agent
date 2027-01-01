@@ -72,7 +72,7 @@ import {
   resetCadenceState,
   shouldAutoClear,
 } from "../tasks/reminder";
-import { parseTaskStore, TaskList } from "../tasks/taskList";
+import { parseTaskStore, TaskList, TASKS_DOC_KIND } from "../tasks/taskList";
 import type { Task, TaskStatus } from "../tasks/types";
 import { createAcodeTools } from "../tools/acodeTools";
 import { createWorkspaceTools, withReadableErrors } from "../tools/createTools";
@@ -148,7 +148,7 @@ export type RevertResult = {
 
 /** The session task list, stored with the conversation so it follows forks and restarts. */
 const TasksDoc = defineDoc<{ store: JsonValue }>({
-  kind: "acode.tasks",
+  kind: TASKS_DOC_KIND,
   version: 1,
   scope: "conversation",
   history: "latest",
@@ -170,6 +170,9 @@ export class AgentSession {
   readonly questionGate = new QuestionGate();
   readonly workspace: AcodeWorkspace;
   #meta: ChatMeta;
+  #disposed = false;
+  /** The stored conversation is loaded, so the snapshot says what the chat holds. */
+  #ready = false;
   #providers: ProviderRegistry;
   #extensions: ExtensionRegistry;
   #settings: () => AgentSettings;
@@ -260,6 +263,26 @@ export class AgentSession {
     return { providerId, modelId, thinkingLevel };
   }
 
+  /**
+   * Nothing shows in the chat: no message, run, queued prompt or task on the branch in view.
+   * Other branches may still hold messages; `storageIsBlank` reads the whole chat.
+   */
+  get blank(): boolean {
+    const snapshot = this.#snapshot;
+    return (
+      this.#ready &&
+      this.#meta.title === "New chat" &&
+      !snapshot.messages.length &&
+      !snapshot.streamingMessage &&
+      !snapshot.queued.length &&
+      !snapshot.tasks.length &&
+      !snapshot.isRunning &&
+      !snapshot.compacting &&
+      !snapshot.hasEarlier &&
+      !snapshot.recovery
+    );
+  }
+
   get snapshot(): AgentSessionSnapshot {
     return {
       ...this.#snapshot,
@@ -336,6 +359,7 @@ export class AgentSession {
     }
     await this.#refreshStopped();
     await this.#activate(conversation);
+    this.#ready = true;
   }
 
   /** Switch the chat to another model. It takes effect at once; storage follows. */
@@ -724,6 +748,7 @@ export class AgentSession {
   }
 
   async dispose(): Promise<void> {
+    this.#disposed = true;
     // An open question stays parked in the chat and is shown again when it reopens.
     this.questionGate.clear();
     this.#view?.dispose();
@@ -1247,6 +1272,8 @@ export class AgentSession {
 
   async #saveMeta(patch: Partial<ChatMeta>, activity = true): Promise<void> {
     this.#meta = { ...this.#meta, ...patch, ...(activity ? { updatedAt: Date.now() } : {}) };
+    // A closed chat may have been deleted; a late save must not put its row back.
+    if (this.#disposed) return;
     await this.#store.save(this.#meta);
   }
 

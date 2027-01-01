@@ -1,6 +1,7 @@
 import { expect, test } from "vitest";
 import {
   PathSandbox,
+  rootKey,
   sameParentUri,
   stripCredentials,
   workspaceId,
@@ -377,4 +378,25 @@ test("maps Termux SAF whether the folder was opened as a tree or as tree::docId"
   expect(
     asTree.relative(`${tree}::/data/data/com.termux/files/home/other/src/main.ts`),
   ).toBeUndefined();
+});
+
+test("one folder has one root key however its URI was spelled", () => {
+  const root = "file:///var/mobile/Containers/Data/Application/0A1B2C3D/Library/NoCloud/public/app";
+  expect(rootKey(`${root}/`)).toBe(root);
+  expect(rootKey(root.replace("file:///var/", "file:///private/var/"))).toBe(root);
+  expect(rootKey("sftp://me:secret@example.com/srv/app/")).toBe("sftp://example.com/srv/app");
+  expect(rootKey("content://com.termux.documents/tree/app")).toBe(
+    "content://com.termux.documents/tree/app",
+  );
+});
+
+test("different folders keep different root keys", () => {
+  const inContainer = (uuid: string) =>
+    `file:///var/mobile/Containers/Data/Application/${uuid}/Documents/app`;
+  // Two apps' containers hold different folders; only the host knows which moved.
+  expect(rootKey(inContainer("0A1B2C3D-0000-4000-8000-00000000000A"))).not.toBe(
+    rootKey(inContainer("9F8E7D6C-1111-4222-9333-44444444444B")),
+  );
+  expect(rootKey("file:///a/app")).not.toBe(rootKey("file:///b/app"));
+  expect(rootKey("file:///a/app")).not.toBe(rootKey("file:///a/api"));
 });

@@ -868,12 +868,10 @@ function ChatSheet({
     setFilter(next);
   };
   const startNew = (close: () => void) => {
-    const create = () => controller.newConversation().then(close).catch(fail);
-    if (filter !== "all" && filter !== state.workspace?.id) {
-      void controller.selectWorkspace(filter).then(create).catch(fail);
-      return;
-    }
-    void create();
+    void controller
+      .newConversation(filter === "all" ? undefined : filter)
+      .then(close)
+      .catch(fail);
   };
   return (
     <Sheet class="chats" onClose={onClose}>
