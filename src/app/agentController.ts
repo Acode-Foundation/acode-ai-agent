@@ -53,7 +53,7 @@ import { sanitizeModelId } from "../providers/customModels";
 import { clampThinkingLevel } from "../providers/thinkingLevels";
 import { AcodeWorkspace } from "../workspace/acodeWorkspace";
 import { searchWorkspaceFiles, type MentionFile } from "../workspace/fileMentions";
-import { rootKey, stripCredentials, workspaceId } from "../workspace/pathSandbox";
+import { legacyWorkspaceId, rootKey, stripCredentials } from "../workspace/pathSandbox";
 import { getAvailableWorkspaces, subscribeToSidebarFolders } from "../workspace/sidebarFolders";
 import { subscribeToSourceFiles } from "../workspace/sourceFile";
 
@@ -240,19 +240,23 @@ export class AgentController {
       ? undefined
       : (workspaces.find((workspace) => workspace.id === this.settings.value.activeWorkspaceId) ??
         workspaces[0]);
-    if (selected) await this.selectWorkspace(selected.id);
-    else if (!restored) {
-      this.#state = {
-        ...this.#state,
-        status: "ready",
-        models: this.providers.getModels(this.settings.value.providerId),
-        chats: this.#summaries(),
-      };
-      this.#emit();
+    try {
+      if (selected) await this.selectWorkspace(selected.id);
+      else if (!restored) {
+        this.#state = {
+          ...this.#state,
+          status: "ready",
+          models: this.providers.getModels(this.settings.value.providerId),
+          chats: this.#summaries(),
+        };
+        this.#emit();
+      }
+    } finally {
+      // Also when no chat could be opened: the unused chats of earlier runs are still listed.
+      void this.#pruneBlankChats();
     }
     const { providerId, modelId } = this.#model();
     void this.#refreshProviderModel(providerId, modelId);
-    void this.#pruneBlankChats();
   }
 
   async send(
@@ -687,7 +691,9 @@ export class AgentController {
         .update(chat.id, patch)
         .catch((error) => console.warn("An AI chat could not be linked to its folder", error));
     for (const chat of this.#sessionStore.list()) {
-      // An open session writes its own copy of the row back; it is re-linked when next opened.
+      // An open session writes its own copy of the row back, so its row is left alone. A
+      // folder's URI changes under an open chat only by its trailing slash, which is not part
+      // of the id; the host's moves happen between launches.
       if (this.#sessions.has(chat.id)) continue;
       const open = workspaces.find((workspace) => workspace.info.id === chat.workspaceId);
       if (open) {
@@ -697,9 +703,7 @@ export class AgentController {
       const saved = chat.workspaceRoot;
       const home = workspaces.find((workspace) => {
         if (saved !== undefined) return rootKey(currentUri(saved, moves)) === workspace.key;
-        workspace.earlierIds ??= new Set(
-          earlierSpellings(workspace.info.rootUri, moves).map(workspaceId),
-        );
+        workspace.earlierIds ??= new Set(legacyIds(workspace.info.rootUri, moves));
         return workspace.earlierIds.has(chat.workspaceId);
       });
       if (home)
@@ -1544,15 +1548,20 @@ export class AgentController {
 }
 
 /**
- * Every URI a folder may have been opened under: as given, as the host spells it now, and under
- * each place the host had it before. Acode opens one folder with or without a trailing slash,
- * depending on the way in, so each comes in both forms.
+ * The ids 0.7.0 and earlier, which hashed a folder's URI as spelled, may have filed its chats
+ * under: the URI as given, as the host spells it now, and under each place the host had it
+ * before, each with and without a trailing slash.
  */
-function earlierSpellings(rootUri: string, moves: readonly PathReplacement[]): string[] {
+function legacyIds(rootUri: string, moves: readonly PathReplacement[]): string[] {
   const current = currentUri(rootUri, moves);
   const uris = [rootUri, current, ...previousUris(current, moves)];
   return [
-    ...new Set(uris.flatMap((uri) => [uri.replace(/\/+$/, ""), `${uri.replace(/\/+$/, "")}/`])),
+    ...new Set(
+      uris.flatMap((uri) => {
+        const bare = stripCredentials(uri).replace(/\/+$/, "");
+        return [legacyWorkspaceId(bare), legacyWorkspaceId(`${bare}/`)];
+      }),
+    ),
   ];
 }
 

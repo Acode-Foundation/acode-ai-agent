@@ -4,7 +4,7 @@ import { IDBFactory } from "fake-indexeddb";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { AgentController } from "../src/app/agentController";
 import { ChatStore, type ChatMeta } from "../src/session/chatStore";
-import { workspaceId } from "../src/workspace/pathSandbox";
+import { legacyWorkspaceId, workspaceId } from "../src/workspace/pathSandbox";
 
 // What the stand-in sessions and stored chats hold, set by each test.
 const chats = vi.hoisted(() => ({
@@ -109,6 +109,11 @@ const project = (uuid: string, name = "ember-orbit-10"): Folder => ({
   title: name,
 });
 const OTHER: Folder = { url: "file:///storage/emulated/0/other", title: "other" };
+/** A project in Acode's Home on Android, as this plugin opens it or as the file browser does. */
+const homeProject = (spelling: "plain" | "slash" = "plain"): Folder => ({
+  url: `file:///data/user/0/com.foxdebug.acode/files/public/quiet-forge-19${spelling === "slash" ? "/" : ""}`,
+  title: "quiet-forge-19",
+});
 const inProject = (uuid: string) => ({ workspaceId: workspaceId(project(uuid).url) });
 
 beforeEach(() => {
@@ -282,15 +287,87 @@ test("a folder with the same name somewhere else does not take the chats", async
 });
 
 test("a chat stored under the folder's other slash spelling is found", async () => {
+  const filed = (uuid: string) => legacyWorkspaceId(`${project(uuid).url}/`);
   await seed([
-    { id: "slash", title: "With slash", workspaceId: workspaceId(`${project(UUID_A).url}/`) },
-    { id: "moved", title: "Moved", workspaceId: workspaceId(`${project(UUID_B).url}/`) },
+    { id: "slash", title: "With slash", workspaceId: filed(UUID_A) },
+    { id: "moved", title: "Moved", workspaceId: filed(UUID_B) },
   ]);
   iosHost([UUID_B], UUID_A);
   folders = [project(UUID_A)];
   const controller = await launch();
   const current = workspaceId(project(UUID_A).url);
   expect(controller.state.chats.map((chat) => chat.workspaceId)).toEqual([current, current]);
+});
+
+test.each([
+  ["plain", "slash"],
+  ["slash", "plain"],
+  ["slash", "slash"],
+  ["plain", "plain"],
+] as const)(
+  "on Android a chat 0.7.0 filed under the %s spelling opens in the folder spelled %s",
+  async (filed, opened) => {
+    // 0.7.0 hashed the URI as Acode spelled it, and Android has no path history to consult.
+    await seed([
+      { id: "real", title: "Ship it", workspaceId: legacyWorkspaceId(homeProject(filed).url) },
+    ]);
+    folders = [homeProject(opened)];
+    const controller = await launch();
+    await controller.idle();
+    expect(controller.state.activeChatId).toBe("real");
+    expect(titles(controller)).toEqual(["Ship it"]);
+  },
+);
+
+test("an open chat stays usable when its folder is reopened under the other spelling", async () => {
+  folders = [homeProject(), OTHER];
+  const controller = await launch();
+  const chat = controller.state.activeChatId!;
+  chats.used.add(chat);
+  // Closed in Acode, then opened again from its file browser, which adds a slash.
+  folders = [OTHER];
+  await controller.refreshWorkspaces();
+  expect(controller.state.workspace?.name).toBe("other");
+  folders = [OTHER, homeProject("slash")];
+  await controller.refreshWorkspaces();
+  await controller.selectChat(chat);
+  expect(controller.state.activeChatId).toBe(chat);
+  expect(controller.state.workspace?.name).toBe("quiet-forge-19");
+  // Going to the folder itself finds that chat; it does not start another.
+  await controller.selectWorkspace(OTHER.url);
+  await controller.selectWorkspace(homeProject("slash").url);
+  await controller.idle();
+  expect(controller.state.activeChatId).toBe(chat);
+  expect(
+    controller.state.chats.filter((item) => item.workspaceName === "quiet-forge-19"),
+  ).toHaveLength(1);
+});
+
+test("a folder Acode has open under both spellings is one project with one chat", async () => {
+  await seed([
+    { id: "real", title: "Ship it", workspaceId: legacyWorkspaceId(homeProject("slash").url) },
+  ]);
+  folders = [homeProject(), homeProject("slash")];
+  const controller = await launch();
+  await controller.idle();
+  expect(controller.workspaces.map((workspace) => workspace.rootUri)).toEqual([homeProject().url]);
+  expect(controller.state.activeChatId).toBe("real");
+  expect(controller.state.chats).toHaveLength(1);
+});
+
+test("unused chats are removed even when startup could not open a chat", async () => {
+  await seed([
+    { id: "stale", ...inProject(UUID_A), updatedAt: 10 },
+    { id: "real", title: "Kept", ...inProject(UUID_A), updatedAt: 99 },
+  ]);
+  folders = [project(UUID_A)];
+  chats.broken.add("real");
+  const controller = new AgentController(null);
+  controllers.push(controller);
+  await expect(controller.initialize()).rejects.toThrow("storage is gone");
+  await controller.idle();
+  expect(controller.hasChat("stale")).toBe(false);
+  expect(controller.hasChat("real")).toBe(true);
 });
 
 test("a folder opened after startup gets its chats back", async () => {

@@ -1,5 +1,6 @@
 import { expect, test } from "vitest";
 import {
+  legacyWorkspaceId,
   PathSandbox,
   rootKey,
   sameParentUri,
@@ -378,6 +379,28 @@ test("maps Termux SAF whether the folder was opened as a tree or as tree::docId"
   expect(
     asTree.relative(`${tree}::/data/data/com.termux/files/home/other/src/main.ts`),
   ).toBeUndefined();
+});
+
+test("a folder has one id with or without a trailing slash", () => {
+  const home = "file:///data/user/0/com.foxdebug.acode/files/public/quiet-forge-19";
+  expect(workspaceId(`${home}/`)).toBe(workspaceId(home));
+  expect(workspaceId("sftp://me:secret@example.com/srv/app/")).toBe(
+    workspaceId("sftp://example.com/srv/app"),
+  );
+  expect(workspaceId(`${home}-2`)).not.toBe(workspaceId(home));
+  // A folder's subfolder is another workspace.
+  expect(workspaceId(`${home}/src`)).not.toBe(workspaceId(home));
+});
+
+test("the id 0.7.0 gave a folder is still computable, slash and all", () => {
+  const home = "file:///data/user/0/com.foxdebug.acode/files/public/quiet-forge-19";
+  // Without a slash nothing changed, so those chats need no re-linking.
+  expect(legacyWorkspaceId(home)).toBe(workspaceId(home));
+  expect(legacyWorkspaceId(home)).toBe("3iu93noec0mv7");
+  expect(legacyWorkspaceId(`${home}/`)).not.toBe(workspaceId(home));
+  expect(legacyWorkspaceId("sftp://me:secret@example.com/srv/app")).toBe(
+    legacyWorkspaceId("sftp://example.com/srv/app"),
+  );
 });
 
 test("one folder has one root key however its URI was spelled", () => {

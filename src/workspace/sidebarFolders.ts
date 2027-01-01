@@ -17,7 +17,13 @@ export function getAddedFolders(): Acode.Folder[] {
 }
 
 export function getAvailableWorkspaces(): WorkspaceInfo[] {
-  return getAddedFolders().map((folder) => workspaceFromFolder(folder));
+  // Acode can have one folder open twice, with and without a trailing slash: one workspace.
+  const workspaces = new Map<string, WorkspaceInfo>();
+  for (const folder of getAddedFolders()) {
+    const workspace = workspaceFromFolder(folder);
+    if (!workspaces.has(workspace.id)) workspaces.set(workspace.id, workspace);
+  }
+  return [...workspaces.values()];
 }
 
 export function workspaceFromFolder(folder: Acode.Folder): WorkspaceInfo {
