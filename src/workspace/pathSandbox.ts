@@ -93,6 +93,26 @@ function hash(text: string): string {
 }
 
 /**
+ * A folder's URI as a chat's row keeps it: the account it belongs to, but never the password
+ * or the connection options, which can hold a passphrase.
+ */
+export function savedRoot(rootUri: string): string {
+  return accountUri(rootUri) ?? stripCredentials(rootUri);
+}
+
+/**
+ * Whether two URIs of the same place are one account's. An id leaves the account out, and on a
+ * server two accounts can land in different directories under one path.
+ */
+export function sameAccount(left: string, right: string): boolean {
+  return accountOf(left) === accountOf(right);
+}
+
+function accountOf(uri: string): string {
+  return /^s?ftp:\/\/([^:@/]*)(?::[^/]*)?@/i.exec(uri)?.[1] ?? "";
+}
+
+/**
  * One spelling for a folder's root URI, so two saved at different times can be compared: no
  * credentials, no trailing slash, and iOS's `/private/var` alias folded into `/var`.
  */

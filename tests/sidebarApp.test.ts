@@ -135,3 +135,46 @@ test("sidebar handles session actions and a canceled or repeated project prompt"
   await act(async () => answerDelete(true));
   await vi.waitFor(() => expect(actions.onDeleteSession).toHaveBeenCalledExactlyOnceWith("older"));
 });
+
+test("starting a session from a project names the folder itself, not an id two can share", async () => {
+  const root = document.body.appendChild(document.createElement("div"));
+  onTestFinished(() => {
+    act(() => render(null, root));
+    root.remove();
+  });
+  const folder = (user: string) => ({
+    id: "shared",
+    name: user,
+    rootUri: `ftp://${user}:pw@host/www`,
+    scheme: "ftp",
+    remote: true,
+  });
+  const controller = {
+    state: { chats: [], workspace: folder("bob") },
+    workspaces: [folder("alice"), folder("bob")],
+    changes: new Signal(),
+  } as unknown as AgentController;
+  const onNewSession = vi.fn(async () => undefined);
+  const unused = vi.fn();
+  act(() =>
+    render(
+      h(SidebarApp, {
+        controller,
+        onNewSession,
+        onCreateProject: unused,
+        onOpenSessionInNewTab: unused,
+        onDeleteSession: unused,
+        onOpenSession: unused,
+        onOpenAgent: unused,
+      }),
+      root,
+    ),
+  );
+  if (!root.querySelector(".as-project"))
+    act(() => root.querySelector<HTMLButtonElement>(".as-section button")!.click());
+  expect(root.querySelectorAll(".as-project.active")).toHaveLength(1);
+  await act(async () =>
+    root.querySelector<HTMLButtonElement>('[aria-label="Start session in bob"]')!.click(),
+  );
+  expect(onNewSession).toHaveBeenCalledWith("ftp://bob:pw@host/www");
+});

@@ -1,4 +1,4 @@
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import {
   filterSlashCommands,
   parseSlashCommand,
@@ -126,3 +126,28 @@ test("loads project skills and prompts from Acode's virtual workspace", async ()
     expect.objectContaining({ name: "explain", description: "Explain selected code" }),
   ]);
 });
+
+test("a skill folder whose provider never answers is given up on", async () => {
+  const never = () => new Promise<never>(() => undefined);
+  vi.stubGlobal("acode", {
+    joinUrl: (root: string, path: string) => `${root}/${path}`,
+    fsOperation: (uri: string) => ({
+      // One folder never lists; the other lists a file that never reads.
+      lsDir: uri.endsWith("silent")
+        ? never
+        : async () => [{ name: "SKILL.md", url: `${uri}/SKILL.md`, isFile: true }],
+      readFile: never,
+    }),
+  });
+  vi.useFakeTimers();
+  try {
+    const empty = async () => [];
+    const workspace = { walk: empty, list: empty } as unknown as AcodeWorkspace;
+    const loading = loadWorkspaceResources(workspace, ["content://silent", "content://half"]);
+    await vi.advanceTimersByTimeAsync(31_000);
+    expect((await loading).skills).toEqual([]);
+  } finally {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  }
+}, 2_000);

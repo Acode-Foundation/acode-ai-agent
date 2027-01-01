@@ -42,6 +42,7 @@ import { systemPromptSections } from "../context/contextBuilder";
 import { Signal } from "../core/events";
 import type { ExtensionRegistry } from "../core/extensionRegistry";
 import { browserImageProcessor } from "../platform/readImageProcessor";
+import { settlesWithin } from "../core/settlesWithin";
 import { resourceSlashCommands, type SlashCommand } from "../core/slashCommands";
 import type {
   AgentSettings,
@@ -190,6 +191,7 @@ export class AgentSession {
   #contextTokens = 0;
   #contextTokensFor?: EntryId;
   #resources: WorkspaceResources = { skills: [], promptTemplates: [], skillRoots: [] };
+  #loadingResources?: Promise<void>;
   #tasks = new TaskList();
   #cadence = createCadenceState();
   #unsubscribers: Array<() => void> = [];
@@ -316,7 +318,17 @@ export class AgentSession {
 
   async #open(): Promise<void> {
     const settings = this.#settings();
-    this.#resources = await loadWorkspaceResources(this.workspace, settings.globalSkillRoots);
+    // Skills are not worth a closed chat: on a server that does not answer, reading them takes
+    // minutes. Late ones are added when they come.
+    const resources = this.#loadResources(settings.globalSkillRoots);
+    if (!(await settlesWithin(resources, RESOURCES_WAIT_MS)))
+      void resources
+        .then(() => {
+          if (this.#disposed) return;
+          this.#installExtensions();
+          if (this.#ready) this.#publish();
+        })
+        .catch((error) => console.warn("AI skills could not be loaded", error));
     this.#stillOpening();
     this.#installExtensions();
     const storage = await this.#store.openStorage(this.id);
@@ -438,9 +450,17 @@ export class AgentSession {
     this.#installExtensions();
   }
 
+  /** Read the folder's skills and prompts. Of two reads at once, the one started last counts. */
+  #loadResources(globalSkillRoots: string[]): Promise<void> {
+    const loading = loadWorkspaceResources(this.workspace, globalSkillRoots).then((resources) => {
+      if (this.#loadingResources === loading) this.#resources = resources;
+    });
+    this.#loadingResources = loading;
+    return loading;
+  }
+
   async reloadResources(): Promise<{ skills: string[]; prompts: string[]; roots: string[] }> {
-    const settings = this.#settings();
-    this.#resources = await loadWorkspaceResources(this.workspace, settings.globalSkillRoots);
+    await this.#loadResources(this.#settings().globalSkillRoots);
     this.#installExtensions();
     this.#publish();
     return {
@@ -464,6 +484,8 @@ export class AgentSession {
 
   /** `/skill:name` and prompt templates become an ordinary user message. */
   async invokeResource(commandName: string, args: string): Promise<void> {
+    // The skill may still be on its way from a slow server.
+    if (this.#loadingResources) await settlesWithin(this.#loadingResources, RESOURCES_WAIT_MS);
     if (commandName.startsWith("skill:")) {
       const name = commandName.slice("skill:".length).toLowerCase();
       const skill = this.#resources.skills.find((item) => item.name.toLowerCase() === name);
@@ -1549,6 +1571,8 @@ function toolCallArgs(view: FeedValue, callId: string): Record<string, unknown> 
   return undefined;
 }
 
+/** How long a chat waits for its folder's skills before it opens without them. */
+const RESOURCES_WAIT_MS = 3_000;
 const MAX_SAVED_IMAGE_BYTES = 20 * 1024 * 1024;
 
 function base64Bytes(data: string): Uint8Array {

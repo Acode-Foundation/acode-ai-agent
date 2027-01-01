@@ -223,6 +223,40 @@ test("a session closed for deletion does not save its chat back", async () => {
   expect(env.store.get("chat-gone")).toBeUndefined();
 });
 
+test("a folder that does not answer does not hold its chat closed; its skills come later", async () => {
+  const env = environment();
+  const meta = env.newMeta("chat-slow");
+  await env.store.save(meta);
+  let answer = () => {};
+  const answered = new Promise<void>((resolve) => (answer = resolve));
+  const path = ".agents/skills/reviewer/SKILL.md";
+  env.files[path] = "---\nname: reviewer\ndescription: Review code\n---\nLook closely.";
+  Object.assign(env.workspace, {
+    walk: async (options: {
+      path: string;
+      onEntry: (entry: { path: string; name: string }) => void;
+    }) => {
+      await answered;
+      if (path.startsWith(options.path)) options.onEntry({ path, name: "SKILL.md" });
+      return { visited: 1, stop: "done", skippedFolders: [] };
+    },
+  });
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const opening = env.open(meta);
+  await vi.advanceTimersByTimeAsync(3_000);
+  vi.useRealTimers();
+  const { session } = await opening;
+  const commands = () => session.snapshot.commands.map((command) => command.name);
+  expect(commands()).not.toContain("skill:reviewer");
+  // Asked for by name before it is there: the command waits for it.
+  env.faux.setResponses([fauxAssistantMessage("Reviewed.")]);
+  const invoked = session.invokeResource("skill:reviewer", "");
+  answer();
+  await invoked;
+  await settle(session, (snapshot) => !snapshot.isRunning && snapshot.messages.length > 1);
+  expect(commands()).toContain("skill:reviewer");
+});
+
 // The plugin can shut down while a chat is still opening. Whatever the chat opens must be
 // closed again, and it must not go on to resume the chat's work.
 test.each(["reading the workspace", "opening its storage", "opening the harness"] as const)(

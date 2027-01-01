@@ -3,7 +3,9 @@ import "fake-indexeddb/auto";
 import { IDBFactory } from "fake-indexeddb";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { AgentController } from "../src/app/agentController";
+import type { MutationGate } from "../src/permissions/mutationGate";
 import { ChatStore, type ChatMeta } from "../src/session/chatStore";
+import type { AcodeWorkspace } from "../src/workspace/acodeWorkspace";
 import { legacyWorkspaceId, workspaceId } from "../src/workspace/pathSandbox";
 
 // What the stand-in sessions and stored chats hold, set by each test.
@@ -22,6 +24,10 @@ const chats = vi.hoisted(() => ({
   opening: [] as string[],
   /** Chats whose session was closed after it had finished opening, in order. */
   closedOnceOpen: [] as string[],
+  /** Each chat's stand-in session. */
+  sessions: new Map<string, { mutationGate: unknown; changes: { emit(): void } }>(),
+  /** Chats whose session does not finish closing until this resolves. */
+  stuckClosing: new Map<string, Promise<void>>(),
 }));
 
 vi.mock("../src/session/agentSession", () => {
@@ -30,6 +36,9 @@ vi.mock("../src/session/agentSession", () => {
     subscribe(listener: (value?: unknown) => void) {
       this.#listeners.add(listener);
       return () => this.#listeners.delete(listener);
+    }
+    emit() {
+      for (const listener of this.#listeners) listener();
     }
     clear() {
       this.#listeners.clear();
@@ -49,6 +58,7 @@ vi.mock("../src/session/agentSession", () => {
       this.#meta = { ...options.meta };
       this.workspace = options.workspace;
       this.mutationGate = options.mutationGate;
+      chats.sessions.set(this.id, this);
     }
     get title() {
       return this.#meta.title;
@@ -61,7 +71,7 @@ vi.mock("../src/session/agentSession", () => {
     }
     get snapshot() {
       return {
-        messages: [],
+        messages: chats.used.has(this.id) ? [{ id: `message of ${this.id}` }] : [],
         activities: [],
         queued: [],
         commands: [],
@@ -87,6 +97,7 @@ vi.mock("../src/session/agentSession", () => {
     async applyModel() {}
     applySettings() {}
     async dispose() {
+      await chats.stuckClosing.get(this.id);
       if (this.#settled) chats.closedOnceOpen.push(this.id);
     }
   }
@@ -141,6 +152,7 @@ beforeEach(() => {
   chats.openDelay = 0;
   chats.opening.length = 0;
   chats.closedOnceOpen.length = 0;
+  chats.stuckClosing.clear();
   folders = [];
   const host = {
     require: (name: string) => (name === "addedfolder" ? folders : undefined),
@@ -937,4 +949,222 @@ test("a folder closed while startup was still choosing a chat is applied afterwa
   await started;
   await vi.waitFor(() => expect(controller.state.activeChatId).toBe("o"));
   expect(controller.state.workspace?.name).toBe("other");
+});
+
+/** One path on one server, as each account opens it. Their directories can differ. */
+const site = (user: string, password = "s3cret"): Folder => ({
+  url: `ftp://${user}:${password}@ftp.example.com:21/www/?mode=passive&passphrase=pp`,
+  title: `www of ${user}`,
+});
+const userOnScreen = (controller: AgentController) =>
+  new URL(controller.state.workspace!.rootUri).username;
+
+test("a chat that cannot finish closing is deleted without blocking the others", async () => {
+  await seed([
+    { id: "a", title: "A", ...inProject(UUID_A), updatedAt: 90 },
+    { id: "b", title: "B", ...inProject(UUID_A), updatedAt: 50 },
+  ]);
+  folders = [project(UUID_A)];
+  const controller = await launch();
+  await controller.idle();
+  expect(controller.state.activeChatId).toBe("a");
+  // A write stuck in a file provider: the session's close waits for it.
+  let finish = () => {};
+  chats.stuckClosing.set("a", new Promise<void>((resolve) => (finish = resolve)));
+  const removed = vi.spyOn(ChatStore.prototype, "remove");
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const deleting = controller.deleteChat("a");
+  const picked = controller.selectChat("b");
+  await vi.advanceTimersByTimeAsync(5_000);
+  vi.useRealTimers();
+  await deleting;
+  await picked;
+  expect(controller.hasChat("a")).toBe(false);
+  expect(controller.state.activeChatId).toBe("b");
+  expect(chats.closedOnceOpen).not.toContain("a");
+  // Once the write does end, whatever it stored is deleted too.
+  expect(removed).toHaveBeenCalledTimes(1);
+  finish();
+  await vi.waitFor(() => expect(removed).toHaveBeenCalledTimes(2));
+  expect(removed).toHaveBeenLastCalledWith("a");
+});
+
+test("a chat still running when its only folder closes can ask for approval once it is back", async () => {
+  folders = [project(UUID_A)];
+  const controller = await launch();
+  const chat = controller.state.activeChatId!;
+  chats.used.add(chat);
+  folders = [];
+  await controller.refreshWorkspaces();
+  expect(controller.state.workspace).toBeUndefined();
+  // The chat goes on meanwhile, which puts its folder back on screen.
+  chats.sessions.get(chat)!.changes.emit();
+  folders = [project(UUID_A)];
+  await controller.refreshWorkspaces();
+  const gate = chats.sessions.get(chat)!.mutationGate as MutationGate;
+  const asked = gate.request("bash", { command: "ls" }, {} as AcodeWorkspace, "ask");
+  await vi.waitFor(() => expect(controller.state.approval).toBeDefined());
+  controller.approve("allow");
+  await asked;
+  expect(controller.state.approval).toBeUndefined();
+});
+
+test("a new chat can be started after the last one failed to open at startup", async () => {
+  await seed([{ id: "real", title: "Kept", ...inProject(UUID_A) }]);
+  folders = [OTHER, project(UUID_A)];
+  const setup = new AgentController(null);
+  setup.settings.update({ activeChatId: "real" });
+  setup.settings.update({ activeWorkspaceId: workspaceId(project(UUID_A).url) });
+  await setup.dispose();
+  chats.broken.add("real");
+  const controller = new AgentController(null);
+  controllers.push(controller);
+  await expect(controller.initialize()).rejects.toThrow("storage is gone");
+  await controller.newConversation();
+  expect(controller.state.workspace?.name).toBe("ember-orbit-10");
+  expect(controller.state.activeChatId).not.toBe("real");
+  expect(controller.hasChat("real")).toBe(true);
+});
+
+test("each account's chats open in its own folder when two share a server", async () => {
+  folders = [site("bob")];
+  await relaunch(async (controller) => {
+    chats.used.add(controller.state.activeChatId!);
+    chats.storedHaveMessages = true;
+  });
+  // Another account's folder is listed first now.
+  folders = [site("alice"), site("bob")];
+  const controller = await launch();
+  const bobs = controller.state.activeChatId!;
+  expect(controller.state.chats).toHaveLength(1);
+  expect(userOnScreen(controller)).toBe("bob");
+
+  await controller.selectWorkspace(site("alice").url);
+  expect(userOnScreen(controller)).toBe("alice");
+  const alices = controller.state.activeChatId!;
+  expect(alices).not.toBe(bobs);
+  chats.used.add(alices);
+  await controller.newConversation(site("bob").url);
+  expect(userOnScreen(controller)).toBe("bob");
+  chats.used.add(controller.state.activeChatId!);
+  // By id alone, the folder on screen is meant.
+  await controller.newConversation(controller.workspaces[0]!.id);
+  expect(userOnScreen(controller)).toBe("bob");
+
+  await controller.selectChat(alices);
+  expect(userOnScreen(controller)).toBe("alice");
+  await controller.selectChat(bobs);
+  expect(userOnScreen(controller)).toBe("bob");
+  await controller.deleteChat(bobs);
+  expect(userOnScreen(controller)).toBe("bob");
+});
+
+test("a chat opened while only another account's folder is open goes back to its own", async () => {
+  await seed([
+    {
+      id: "real",
+      title: "Deploy",
+      workspaceId: workspaceId(site("bob").url),
+      workspaceRoot: "ftp://bob@ftp.example.com/www/",
+    },
+  ]);
+  folders = [site("alice")];
+  await relaunch(async (controller) => {
+    // Still reachable, as when an account was renamed on the server.
+    expect(controller.state.activeChatId).toBe("real");
+  });
+  folders = [site("alice"), site("bob")];
+  const controller = await launch();
+  expect(controller.state.activeChatId).toBe("real");
+  expect(userOnScreen(controller)).toBe("bob");
+});
+
+test("a new chat in another account's folder is not the unused one of the first", async () => {
+  folders = [site("alice")];
+  const controller = await launch();
+  const first = controller.state.activeChatId!;
+  folders = [site("bob")];
+  await controller.refreshWorkspaces();
+  await controller.newConversation(controller.workspaces[0]!.id);
+  expect(userOnScreen(controller)).toBe("bob");
+  expect(controller.state.activeChatId).not.toBe(first);
+  // With only the password changed it is the same folder, and the unused chat is kept.
+  const second = controller.state.activeChatId;
+  folders = [site("bob", "changed")];
+  await controller.newConversation(controller.workspaces[0]!.id);
+  expect(controller.state.activeChatId).toBe(second);
+});
+
+test("a chat's row never holds the password or passphrase of its folder", async () => {
+  await seed([{ id: "old", title: "Deploy", workspaceId: legacyWorkspaceId(site("alice").url) }]);
+  folders = [site("alice")];
+  await relaunch(async (controller) => {
+    chats.used.add("old");
+    await controller.newConversation();
+  });
+  const store = new ChatStore();
+  await store.hydrate();
+  expect(store.list().map((chat) => chat.workspaceRoot)).toEqual([
+    "ftp://alice@ftp.example.com/www/",
+    "ftp://alice@ftp.example.com/www/",
+  ]);
+  expect(JSON.stringify(store.list())).not.toMatch(/s3cret|passphrase|pp"/);
+});
+
+test("deleting the open chat starts a new one when the next cannot open", async () => {
+  await seed([
+    { id: "a", title: "A", ...inProject(UUID_A), updatedAt: 90 },
+    { id: "b", title: "B", ...inProject(UUID_A), updatedAt: 50 },
+  ]);
+  folders = [project(UUID_A)];
+  const controller = await launch();
+  chats.broken.add("b");
+  await controller.deleteChat("a");
+  expect(controller.hasChat("b")).toBe(true);
+  expect(titles(controller).toSorted()).toEqual(["B", "New chat"]);
+  expect(controller.state.activeChatId).not.toBe("b");
+});
+
+test("a deleted chat leaves the screen even when no other chat can open", async () => {
+  await seed([{ id: "a", title: "A", ...inProject(UUID_A) }]);
+  folders = [project(UUID_A)];
+  chats.used.add("a");
+  const controller = await launch();
+  expect(controller.state.messages).toHaveLength(1);
+  chats.broken.add("*");
+  await expect(controller.deleteChat("a")).rejects.toThrow("storage is gone");
+  expect(controller.state.messages).toEqual([]);
+  expect(controller.state.activeChatId).toBeUndefined();
+});
+
+test("chats follow an iOS folder whose name the host's history spells another way", async () => {
+  // The WebView leaves "#" alone in a path it encodes; the host's history encodes it or not.
+  const at = (place: string) => ({
+    url: `file:///var/mobile/${place}/My%20C#%20App`,
+    title: "My C# App",
+  });
+  const moved = (places: string[], current: string) =>
+    vi.stubGlobal("cordova", {
+      platformId: "ios",
+      exec: (success: (value: unknown) => void) =>
+        success(
+          places.map((place) => ({
+            from: `file:///var/mobile/${place}/My%20C%23%20App`,
+            to: at(current).url,
+          })),
+        ),
+    });
+  await seed([
+    {
+      id: "real",
+      title: "Fix the build",
+      workspaceId: legacyWorkspaceId("file:///var/mobile/One/My%20C%23%20App"),
+      workspaceRoot: at("One").url,
+    },
+  ]);
+  moved(["One"], "Two");
+  folders = [at("Two")];
+  const controller = await launch();
+  expect(controller.state.activeChatId).toBe("real");
+  expect(titles(controller)).toEqual(["Fix the build"]);
 });

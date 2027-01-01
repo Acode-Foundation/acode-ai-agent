@@ -19,7 +19,7 @@ export type ChatMeta = {
   workspaceId: string;
   workspaceName: string;
   /**
-   * Root URI of the chat's folder, without credentials. The workspace id is a hash of the URI,
+   * Root URI of the chat's folder, without a password. The workspace id is a hash of the URI,
    * so when the host moves the folder this is what finds the chat its workspace again.
    */
   workspaceRoot?: string;
