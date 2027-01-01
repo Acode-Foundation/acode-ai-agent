@@ -20,6 +20,8 @@ const chats = vi.hoisted(() => ({
   openDelay: 0,
   /** Chats whose session has started opening, in order. */
   opening: [] as string[],
+  /** Chats whose session was closed after it had finished opening, in order. */
+  closedOnceOpen: [] as string[],
 }));
 
 vi.mock("../src/session/agentSession", () => {
@@ -41,6 +43,7 @@ vi.mock("../src/session/agentSession", () => {
     readonly questionGate = { changes: new Emitter(), pending: undefined };
     #meta: ChatMeta;
     #ready = false;
+    #settled = false;
     constructor(options: { meta: ChatMeta; workspace: unknown; mutationGate: unknown }) {
       this.id = options.meta.id;
       this.#meta = { ...options.meta };
@@ -73,13 +76,19 @@ vi.mock("../src/session/agentSession", () => {
     }
     async initialize() {
       chats.opening.push(this.id);
-      if (chats.openDelay) await new Promise((resolve) => setTimeout(resolve, chats.openDelay));
-      if (chats.broken.has(this.id) || chats.broken.has("*")) throw new Error("storage is gone");
-      this.#ready = true;
+      try {
+        if (chats.openDelay) await new Promise((resolve) => setTimeout(resolve, chats.openDelay));
+        if (chats.broken.has(this.id) || chats.broken.has("*")) throw new Error("storage is gone");
+        this.#ready = true;
+      } finally {
+        this.#settled = true;
+      }
     }
     async applyModel() {}
     applySettings() {}
-    async dispose() {}
+    async dispose() {
+      if (this.#settled) chats.closedOnceOpen.push(this.id);
+    }
   }
   return { AgentSession };
 });
@@ -131,6 +140,7 @@ beforeEach(() => {
   chats.storedUnreadable = false;
   chats.openDelay = 0;
   chats.opening.length = 0;
+  chats.closedOnceOpen.length = 0;
   folders = [];
   const host = {
     require: (name: string) => (name === "addedfolder" ? folders : undefined),
@@ -367,6 +377,23 @@ test("unused chats are removed even when startup could not open a chat", async (
   await expect(controller.initialize()).rejects.toThrow("storage is gone");
   await controller.idle();
   expect(controller.hasChat("stale")).toBe(false);
+  expect(controller.hasChat("real")).toBe(true);
+});
+
+test("a chat still opening when the plugin shuts down is closed once it has opened", async () => {
+  await seed([{ id: "real", title: "Fix the build", ...inProject(UUID_A) }]);
+  folders = [project(UUID_A)];
+  chats.openDelay = 60;
+  const controller = new AgentController(null);
+  controllers.push(controller);
+  const started = controller.initialize().catch((error: Error) => error);
+  await vi.waitFor(() => expect(chats.opening).toEqual(["real"]), { interval: 5 });
+  // Shutdown closes every session it knows and forgets them, this one included.
+  await controller.dispose();
+  expect(chats.closedOnceOpen).toEqual([]);
+  expect(await started).toBeInstanceOf(Error);
+  // What the session opened after that is closed too.
+  expect(chats.closedOnceOpen).toEqual(["real"]);
   expect(controller.hasChat("real")).toBe(true);
 });
 

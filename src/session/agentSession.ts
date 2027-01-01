@@ -171,6 +171,8 @@ export class AgentSession {
   readonly workspace: AcodeWorkspace;
   #meta: ChatMeta;
   #disposed = false;
+  /** `initialize()` is still running. */
+  #opening = false;
   /** The stored conversation is loaded, so the snapshot says what the chat holds. */
   #ready = false;
   #providers: ProviderRegistry;
@@ -295,11 +297,31 @@ export class AgentSession {
   }
 
   async initialize(): Promise<void> {
+    this.#opening = true;
+    try {
+      await this.#open();
+    } catch (error) {
+      this.#opening = false;
+      // Closed while it was opening: close what opened after that.
+      if (this.#disposed) await this.dispose();
+      throw error;
+    }
+    this.#opening = false;
+  }
+
+  /** Stops an open that `dispose()` overtook before it opens, or resumes, anything more. */
+  #stillOpening(): void {
+    if (this.#disposed) throw new Error("The chat was closed while it was opening.");
+  }
+
+  async #open(): Promise<void> {
     const settings = this.#settings();
     this.#resources = await loadWorkspaceResources(this.workspace, settings.globalSkillRoots);
+    this.#stillOpening();
     this.#installExtensions();
     const storage = await this.#store.openStorage(this.id);
     this.#storage = storage;
+    this.#stillOpening();
     this.#harness = await Harness.open(
       storage,
       {
@@ -311,11 +333,13 @@ export class AgentSession {
       },
       context,
     );
+    this.#stillOpening();
     const stored =
       this.#meta.conversationId === undefined
         ? undefined
         : await this.#harness.conversation(this.#meta.conversationId as ConversationId, context);
     const conversation = stored ?? (await this.#harness.root(context));
+    this.#stillOpening();
     const harness = this.#harness;
     // A reply wakes the parked `ask_user_question` call it answers.
     this.questionGate.connect(async (taskId, result) => {
@@ -324,6 +348,7 @@ export class AgentSession {
     // Work the previous app session left running waits for the user to resume it. Calls parked on
     // the user (a question) and the work waiting on them were not cut off, so they just continue.
     const inspection = await this.#harness.inspect(context);
+    this.#stillOpening();
     const interrupted = inspection.tasks.find(
       (task) => !["blocked", "sleeping", "waiting"].includes(task.state.kind),
     );
@@ -357,8 +382,10 @@ export class AgentSession {
         false,
       );
     }
+    this.#stillOpening();
     await this.#refreshStopped();
     await this.#activate(conversation);
+    this.#stillOpening();
     this.#ready = true;
   }
 
@@ -761,9 +788,18 @@ export class AgentSession {
     this.changes.clear();
     await this.#persistTasks.catch(() => undefined);
     // Closing keeps unfinished work durable; it resumes when the chat is opened again.
-    await this.#harness?.close(context).catch((error) => console.warn("Pi harness close", error));
+    const harness = this.#harness;
+    const storage = this.#storage;
+    if (harness) {
+      await harness.close(context).catch((error) => console.warn("Pi harness close", error));
+    } else if (storage && !this.#opening) {
+      // The harness closes the storage it runs on; one that never got a harness is closed here.
+      // While the chat is still opening, that is left to `initialize()`, which closes it again.
+      await storage.close(context).catch((error) => console.warn("Pi storage close", error));
+    }
+    if (harness || !this.#opening) this.#storage = undefined;
     this.#store.releaseStorage(this.id);
-    this.#harness = undefined;
+    if (this.#harness === harness) this.#harness = undefined;
     this.#conversation = undefined;
   }
 

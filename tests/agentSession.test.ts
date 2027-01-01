@@ -130,7 +130,7 @@ function environment() {
     createdAt: 1,
     updatedAt: 1,
   });
-  return { store, faux, settings, files, workspace, open, newMeta };
+  return { store, faux, settings, files, workspace, providers, extensions, open, newMeta };
 }
 
 function settle(session: AgentSession, done: (snapshot: AgentSessionSnapshot) => boolean) {
@@ -222,6 +222,78 @@ test("a session closed for deletion does not save its chat back", async () => {
   await session.applyModel({ providerId: "faux", modelId: "faux-b", thinkingLevel: "off" });
   expect(env.store.get("chat-gone")).toBeUndefined();
 });
+
+// The plugin can shut down while a chat is still opening. Whatever the chat opens must be
+// closed again, and it must not go on to resume the chat's work.
+test.each(["reading the workspace", "opening its storage", "opening the harness"] as const)(
+  "a chat closed while %s opens nothing more and leaves nothing open",
+  async (step) => {
+    const env = environment();
+    const meta = env.newMeta("chat-closing");
+    await env.store.save(meta);
+    let reached = () => {};
+    const waiting = new Promise<void>((resolve) => (reached = resolve));
+    let release = () => {};
+    const held = new Promise<void>((resolve) => (release = resolve));
+    const hold = async () => {
+      reached();
+      await held;
+    };
+    const opened: Array<{ closed?: boolean }> = [];
+    const openStorage = env.store.openStorage.bind(env.store);
+    vi.spyOn(env.store, "openStorage").mockImplementation(async (id) => {
+      const storage = await openStorage(id);
+      opened.push(storage as { closed?: boolean });
+      if (step === "opening its storage") await hold();
+      return storage;
+    });
+    const openHarness = Harness.open.bind(Harness);
+    const harnesses: Array<Awaited<ReturnType<typeof Harness.open>>> = [];
+    const harnessOpen = vi.spyOn(Harness, "open").mockImplementation(async (...args) => {
+      const harness = await openHarness(...args);
+      harnesses.push(harness);
+      if (step === "opening the harness") await hold();
+      return harness;
+    });
+    cleanups.push(async () => harnessOpen.mockRestore());
+    if (step === "reading the workspace")
+      env.workspace.walk = (async () => {
+        await hold();
+        return { visited: 0, stop: "done", skippedFolders: [] };
+      }) as never;
+    const session = new AgentSession({
+      meta,
+      workspace: env.workspace,
+      providers: env.providers,
+      extensions: env.extensions,
+      settings: () => env.settings,
+      store: env.store,
+      mutationGate: new MutationGate(),
+    });
+    const opening = session.initialize();
+    const failed = opening.then(
+      () => undefined,
+      (error: Error) => error,
+    );
+    await waiting;
+    await session.dispose();
+    // Storage the open in flight is still using is not pulled from under it.
+    expect(opened.some((storage) => storage.closed)).toBe(false);
+    release();
+    expect((await failed)?.message).toContain("closed while it was opening");
+    // Nothing is opened after the close.
+    if (step === "reading the workspace") expect(opened).toEqual([]);
+    if (step !== "opening the harness") expect(harnessOpen).not.toHaveBeenCalled();
+    // What had opened is closed, and the store no longer counts the chat as open.
+    expect(opened.every((storage) => storage.closed === true)).toBe(true);
+    expect(await env.store.readStorage("chat-closing", async (_storage, open) => open)).toBe(false);
+    // A harness that did open was closed without being set to work.
+    expect(harnesses).toHaveLength(step === "opening the harness" ? 1 : 0);
+    for (const harness of harnesses)
+      await expect(harness.inspect(BACKGROUND_CONTEXT)).rejects.toThrow();
+    expect(session.blank).toBe(false);
+  },
+);
 
 test("names the chat when the prompt is sent, before the run settles", async () => {
   const env = environment();

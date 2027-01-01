@@ -1431,7 +1431,10 @@ export class AgentController {
         await session.initialize();
         if (this.#disposed) throw new Error("The AI Agent was closed.");
       } catch (error) {
-        await this.#closeSession(chatId).catch(() => undefined);
+        // Shutdown empties the list while a chat is still opening; close this session itself.
+        if (this.#sessions.get(chatId) === session)
+          await this.#closeSession(chatId).catch(() => undefined);
+        else await session.dispose().catch(() => undefined);
         // A chat that never opened has nothing in it; leaving its row would list a dead chat.
         if (created) await this.#sessionStore.remove(chatId).catch(() => undefined);
         this.#emit();
