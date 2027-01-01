@@ -427,3 +427,20 @@ test("different folders keep different root keys", () => {
   expect(rootKey("file:///a/app")).not.toBe(rootKey("file:///b/app"));
   expect(rootKey("file:///a/app")).not.toBe(rootKey("file:///a/api"));
 });
+
+test("a remote file is placed by account and path, whatever password it was opened with", () => {
+  const sandbox = new PathSandbox("ftp://alice:new@host:21/www/?mode=active", join);
+  expect(sandbox.relative("ftp://alice:old@host:21/www/src/a b.ts?mode=passive")).toBe(
+    "src/a b.ts",
+  );
+  expect(sandbox.relative("ftp://alice:old@host/www")).toBe("");
+  // A password may hold anything, an unencoded "@" or ":" included.
+  expect(sandbox.relative("ftp://alice:p@s:s@host:21/www/a.ts")).toBe("a.ts");
+  // Another account, server, or a folder that only starts alike is somewhere else.
+  expect(sandbox.relative("ftp://bob:new@host:21/www/a.ts")).toBeUndefined();
+  expect(sandbox.relative("ftp://alice:new@other:21/www/a.ts")).toBeUndefined();
+  expect(sandbox.relative("sftp://alice:new@host:21/www/a.ts")).toBeUndefined();
+  expect(sandbox.relative("ftp://alice:old@host:21/www-old/a.ts")).toBeUndefined();
+  expect(sandbox.relative("ftp://alice:old@host:21/www/../secret")).toBeUndefined();
+  expect(new PathSandbox("file:///www", join).relative("ftp://host/www/a.ts")).toBeUndefined();
+});

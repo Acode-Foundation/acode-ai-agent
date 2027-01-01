@@ -301,6 +301,59 @@ test("a chat stays on its account while only another's folder is open, then foll
   expect(workspace.sandbox.resolve("a.txt").uri).toContain("alice:new@");
 });
 
+test("a tab opened before a remote folder's password changed is still the file's tab", async () => {
+  const site = (user: string, password: string, mode = "passive") =>
+    `ftp://${user}:${password}@host:21/www?mode=${mode}`;
+  const file = (user: string, password: string, mode = "passive") =>
+    `ftp://${user}:${password}@host:21/www/a b.txt?mode=${mode}`;
+  const tab = (uri: string, value: string) => ({
+    uri,
+    id: uri,
+    filename: "a b.txt",
+    type: "editor",
+    loaded: true,
+    isUnsaved: true,
+    session: {
+      getValue: () => value,
+      setValue: (next: string) => {
+        value = next;
+      },
+    },
+  });
+  const show = (...files: ReturnType<typeof tab>[]) =>
+    vi.stubGlobal("editorManager", {
+      files,
+      emit: () => undefined,
+      getFile: (uri: string) => files.find((item) => item.uri === uri),
+    });
+  const { uris } = indexedAcode([site("alice", "new", "active")]);
+  const workspace = new AcodeWorkspace(site("alice", "old"), "www");
+  const old = tab(file("alice", "old"), "unsaved");
+  const bobs = tab(file("bob", "pw"), "bob's");
+
+  // Another account's tab on the same path is a different file: this one is read from disk.
+  // So is a file whose name only looks like this one's encoded.
+  show(bobs, tab(old.uri.replace("a b", "a%20b"), "other file"));
+  expect(await workspace.readText("a b.txt")).toBe("text");
+  expect(workspace.sandbox.relative(bobs.uri)).toBeUndefined();
+
+  show(bobs, old);
+  uris.length = 0;
+  expect(await workspace.readText("a b.txt")).toBe("unsaved");
+  expect(await workspace.writeText("a b.txt", "edited")).toBe("buffer");
+  expect(old.session.getValue()).toBe("edited");
+  expect(bobs.session.getValue()).toBe("bob's");
+  expect(uris).toEqual([]);
+  expect(await searchWorkspaceFiles(workspace, "a b")).toContainEqual(
+    expect.objectContaining({ path: "a b.txt", open: true }),
+  );
+
+  // Opened again since under the new URL: that exact tab comes first.
+  const current = tab(file("alice", "new", "active"), "current");
+  show(old, current);
+  expect(await workspace.readText("a b.txt")).toBe("current");
+});
+
 test("a workspace follows its own folder and never another account's", () => {
   const site = (user: string, slash = "", password = "pw") =>
     `ftp://${user}:${password}@host:21/www${slash}?mode=passive`;

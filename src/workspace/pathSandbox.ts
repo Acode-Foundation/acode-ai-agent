@@ -48,7 +48,15 @@ export class PathSandbox {
           return this.#safeNormalize(candidate.slice(prefix.length));
       }
     }
-    return undefined;
+    // A tab opened before the folder's password was corrected is still a file of this folder.
+    const accountRoot = accountUri(this.rootUri);
+    const accountFile = accountRoot && accountUri(uri);
+    if (!accountRoot || !accountFile) return undefined;
+    const base = trimSlash(accountRoot);
+    if (trimSlash(accountFile) === base) return "";
+    return accountFile.startsWith(`${base}/`)
+      ? this.#safeNormalize(accountFile.slice(base.length + 1))
+      : undefined;
   }
 
   #safeNormalize(value: string): string | undefined {
@@ -142,6 +150,21 @@ export function stripCredentials(uri: string): string {
   } catch {
     return uri.replace(/([?&](?:password|passphrase|keyFile)=[^&]*)/gi, "");
   }
+}
+
+/**
+ * A remote URL as the account and place it names, without the password and connection options
+ * it is reached with. Undefined for any other URL, where the whole URL is the place. Names are
+ * left as they are: Acode does not encode them, so "a b" and "a%20b" are two files.
+ */
+export function accountUri(uri: string): string | undefined {
+  const [place = ""] = uri.split("?", 1);
+  const parts = /^(s?ftp):\/\/(?:([^:@/]*)(?::[^/]*)?@)?([^/]*)(.*)$/i.exec(place);
+  if (!parts) return undefined;
+  const [, scheme = "", user = "", host = "", path = ""] = parts;
+  const protocol = scheme.toLowerCase();
+  const server = host.toLowerCase().replace(protocol === "ftp" ? /:21$/ : /:22$/, "");
+  return `${protocol}://${user}@${server}${path}`;
 }
 
 type SafDocument = {

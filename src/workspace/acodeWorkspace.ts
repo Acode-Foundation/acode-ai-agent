@@ -1,5 +1,11 @@
 import type { WorkspaceInfo } from "../core/types";
-import { PathSandbox, sameParentUri, workspaceId, workspaceRelativeFromIndex } from "./pathSandbox";
+import {
+  accountUri,
+  PathSandbox,
+  sameParentUri,
+  workspaceId,
+  workspaceRelativeFromIndex,
+} from "./pathSandbox";
 import { openFolderUrl } from "./sidebarFolders";
 
 export { getAvailableWorkspaces } from "./sidebarFolders";
@@ -64,6 +70,19 @@ function sandboxFor(rootUri: string): PathSandbox {
   return new PathSandbox(rootUri, (root, path) => acode.joinUrl(root, path));
 }
 
+/**
+ * The editor tab a file is open in. Acode looks tabs up by their exact URL, so a remote file
+ * opened before its folder's password or options changed is found by account and path instead:
+ * its unsaved edits must not be missed. Another account's tab is never taken for it.
+ */
+function openTab(uri: string): Acode.EditorFile | undefined {
+  const exact = editorManager.getFile(uri, "uri");
+  if (exact) return exact;
+  const place = accountUri(uri);
+  if (!place) return undefined;
+  return (editorManager.files ?? []).find((file) => file?.uri && accountUri(file.uri) === place);
+}
+
 export class NotDirectoryError extends Error {
   readonly path: string;
 
@@ -116,7 +135,7 @@ export class AcodeWorkspace {
 
   async readText(path: string): Promise<string> {
     const { uri } = this.sandbox.resolve(path);
-    const openFile = editorManager.getFile(uri, "uri");
+    const openFile = openTab(uri);
     if (openFile?.loaded) return openFile.session.getValue();
     return this.#readFile(path, (fs) => fs.readFile("utf-8"));
   }
@@ -138,7 +157,7 @@ export class AcodeWorkspace {
     const { relativePath, uri } = this.sandbox.resolve(path);
     if (!relativePath) throw new Error("A file path is required.");
     return this.#serialize(uri, async () => {
-      const openFile = editorManager.getFile(uri, "uri");
+      const openFile = openTab(uri);
       if (openFile?.loaded) {
         if (openFile.readOnly) throw new Error(`${relativePath} is read-only.`);
         if (editorManager.activeFile?.id === openFile.id) {
@@ -351,7 +370,7 @@ export class AcodeWorkspace {
   /** Current contents for a copy: the editor buffer when the file is open, else disk bytes. */
   async #snapshot(path: string): Promise<string | ArrayBuffer> {
     const { uri } = this.sandbox.resolve(path);
-    const openFile = editorManager.getFile(uri, "uri");
+    const openFile = openTab(uri);
     if (openFile?.loaded) return openFile.session.getValue();
     return acode.fsOperation(uri).readFile();
   }
