@@ -56,6 +56,7 @@ import { draftFromParts, promptTextFromDraft, type ComposerDraft } from "./compo
 import { parseSlashCommand } from "../core/slashCommands";
 import { showToast } from "../platform/toast";
 import { useProviderCredential } from "./useProviderCredential";
+import { openFolderUrl } from "../workspace/sidebarFolders";
 import { CHATGPT_USAGE_URL, type ChatGPTRegistration } from "../providers/chatgptOAuth";
 import { AgentIcon } from "./AgentIcon";
 import { useSponsor } from "./useSponsor";
@@ -837,7 +838,7 @@ export function App({ controller, isTabActive, onActiveChatChange, inbox }: Prop
   );
 }
 
-function ChatSheet({
+export function ChatSheet({
   controller,
   state,
   onClose,
@@ -850,8 +851,10 @@ function ChatSheet({
 }) {
   const workspaces = controller.workspaces;
   const [confirmId, setConfirmId] = useState<string | null>(null);
-  /** Root URI of the folder shown, or "all". */
-  const [filter, setFilter] = useState<string>(state.workspace?.rootUri ?? "all");
+  /** Root URI the chosen folder had when it was chosen, or "all". */
+  const [chosen, setFilter] = useState<string>(state.workspace?.rootUri ?? "all");
+  // Acode may have reopened the folder under another URL since.
+  const filter = chosen === "all" ? chosen : openFolderUrl(chosen);
   const filterId = workspaces.find((workspace) => workspace.rootUri === filter)?.id;
   const showFilter = workspaces.length > 0;
   useEffect(() => {
