@@ -284,6 +284,23 @@ test("a chat on a remote folder reaches files with the password the folder was r
   expect(workspace.info.rootUri).toBe(site("new"));
 });
 
+test("a chat stays on its account while only another's folder is open, then follows its own", () => {
+  const site = (user: string, password: string) =>
+    `ftp://${user}:${password}@host:21/www?mode=passive`;
+  indexedAcode([site("bob", "pw"), site("alice", "old")]);
+  const workspace = new AcodeWorkspace(site("alice", "old"), "www");
+  expect(workspace.info.rootUri).toBe(site("alice", "old"));
+
+  // Its folder is removed to correct the password; the other account's stays open meanwhile.
+  indexedAcode([site("bob", "pw")]);
+  expect(workspace.info.rootUri).toBe(site("alice", "old"));
+  expect(workspace.sandbox.resolve("a.txt").uri).toContain("alice:old@");
+
+  indexedAcode([site("bob", "pw"), site("alice", "new")]);
+  expect(workspace.info.rootUri).toBe(site("alice", "new"));
+  expect(workspace.sandbox.resolve("a.txt").uri).toContain("alice:new@");
+});
+
 test("a workspace follows its own folder and never another account's", () => {
   const site = (user: string, slash = "", password = "pw") =>
     `ftp://${user}:${password}@host:21/www${slash}?mode=passive`;
