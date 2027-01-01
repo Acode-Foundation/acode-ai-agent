@@ -74,7 +74,8 @@ function folderId(url: string): string {
   return id;
 }
 
-function userOf(url: string): string {
+/** The account a remote folder's URL signs in with; empty when it names none. */
+export function userOf(url: string): string {
   try {
     return new URL(url).username;
   } catch {

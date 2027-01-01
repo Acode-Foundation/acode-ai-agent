@@ -93,31 +93,11 @@ function hash(text: string): string {
 }
 
 /**
- * A folder's URI as a chat's row keeps it: the account it belongs to, but never the password
- * or the connection options, which can hold a passphrase.
- */
-export function savedRoot(rootUri: string): string {
-  return accountUri(rootUri) ?? stripCredentials(rootUri);
-}
-
-/**
- * Whether two URIs of the same place are one account's. An id leaves the account out, and on a
- * server two accounts can land in different directories under one path.
- */
-export function sameAccount(left: string, right: string): boolean {
-  return accountOf(left) === accountOf(right);
-}
-
-function accountOf(uri: string): string {
-  return /^s?ftp:\/\/([^:@/]*)(?::[^/]*)?@/i.exec(uri)?.[1] ?? "";
-}
-
-/**
  * One spelling for a folder's root URI, so two saved at different times can be compared: no
  * credentials, no trailing slash, and iOS's `/private/var` alias folded into `/var`.
  */
 export function rootKey(rootUri: string): string {
-  return stripCredentials(rootUri)
+  return storedRoot(rootUri)
     .replace(/\/+$/, "")
     .replace(/^file:\/\/\/private\/var\//, "file:///var/");
 }
@@ -185,6 +165,14 @@ export function accountUri(uri: string): string | undefined {
   const protocol = scheme.toLowerCase();
   const server = host.toLowerCase().replace(protocol === "ftp" ? /:21$/ : /:22$/, "");
   return `${protocol}://${user}@${server}${path}`;
+}
+
+/**
+ * A folder's root URI as it may be saved. `stripCredentials` leaves the login in a URL it cannot
+ * parse, and ids are hashes of what it returns, so the rest is taken out here and not there.
+ */
+export function storedRoot(rootUri: string): string {
+  return stripCredentials(rootUri).replace(/^([a-z][a-z\d+.-]*:\/\/)[^/?#]*@/i, "$1");
 }
 
 type SafDocument = {

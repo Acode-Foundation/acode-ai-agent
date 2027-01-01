@@ -951,13 +951,100 @@ test("a folder closed while startup was still choosing a chat is applied afterwa
   expect(controller.state.workspace?.name).toBe("other");
 });
 
-/** One path on one server, as each account opens it. Their directories can differ. */
-const site = (user: string, password = "s3cret"): Folder => ({
-  url: `ftp://${user}:${password}@ftp.example.com:21/www/?mode=passive&passphrase=pp`,
-  title: `www of ${user}`,
+const account = (user: string, slash = "/"): Folder => ({
+  url: `ftp://${user}:secret@ftp.example.com:21/site${slash}?mode=passive`,
+  title: user,
 });
-const userOnScreen = (controller: AgentController) =>
-  new URL(controller.state.workspace!.rootUri).username;
+
+test("a new chat goes to the account that is open, not to an unused chat of another", async () => {
+  folders = [account("alice")];
+  const controller = await launch();
+  await controller.idle();
+  const first = controller.state.activeChatId;
+  folders = [account("bob")];
+  await controller.refreshWorkspaces();
+  await controller.newConversation();
+  expect(controller.state.activeChatId).not.toBe(first);
+  expect(controller.state.workspace?.rootUri).toBe(account("bob").url);
+});
+
+test("an unused chat is kept when its folder is open under the other spelling", async () => {
+  folders = [account("bob"), account("alice")];
+  await seed([{ id: "a", workspaceId: workspaceId(account("alice").url), workspaceUser: "alice" }]);
+  const controller = await launch();
+  await controller.selectChat("a");
+  expect(controller.state.workspace?.rootUri).toBe(account("alice").url);
+  folders = [account("bob"), account("alice", "")];
+  await controller.newConversation();
+  expect(controller.state.activeChatId).toBe("a");
+});
+
+test("a saved chat never opens in another account's folder", async () => {
+  folders = [account("alice")];
+  let chat: string | undefined;
+  await relaunch(async (controller) => {
+    chat = controller.state.activeChatId;
+    chats.used.add(chat!);
+    chats.storedHaveMessages = true;
+  });
+  folders = [account("bob")];
+  await relaunch(async (controller) => {
+    expect(controller.state.activeChatId).not.toBe(chat);
+    expect(controller.state.workspace?.rootUri).toBe(account("bob").url);
+    await expect(controller.selectChat(chat!)).rejects.toThrow("another account");
+  });
+  folders = [account("bob"), account("alice")];
+  const controller = await launch();
+  await controller.selectChat(chat!);
+  expect(controller.state.workspace?.rootUri).toBe(account("alice").url);
+});
+
+test("a server chat saved before accounts were recorded still opens", async () => {
+  await seed([{ id: "old", title: "Old", workspaceId: workspaceId(account("alice").url) }]);
+  folders = [account("alice")];
+  const controller = await launch();
+  expect(controller.state.activeChatId).toBe("old");
+});
+
+test("a session starts in the project picked, not the active chat's account", async () => {
+  folders = [account("alice"), account("bob")];
+  const controller = await launch();
+  await controller.idle();
+  const alice = controller.state.activeChatId!;
+  expect(controller.state.workspace?.rootUri).toBe(account("alice").url);
+
+  await controller.newConversation(account("bob").url);
+  expect(controller.state.activeChatId).not.toBe(alice);
+  expect(controller.state.workspace?.rootUri).toBe(account("bob").url);
+
+  // With no project picked it stays in the active chat's.
+  chats.used.add(controller.state.activeChatId!);
+  await controller.newConversation();
+  expect(controller.state.workspace?.rootUri).toBe(account("bob").url);
+
+  // The list may still show the folder as it was spelled before it was reopened.
+  folders = [account("alice"), account("bob", "")];
+  await controller.newConversation(account("alice").url);
+  await controller.newConversation(account("bob").url);
+  expect(controller.state.workspace?.rootUri).toBe(account("bob", "").url);
+});
+
+test("deleting the open chat moves to another chat of the same account", async () => {
+  const row = (id: string, user: string, updatedAt: number) => ({
+    id,
+    title: id,
+    workspaceId: workspaceId(account(user).url),
+    workspaceUser: user,
+    updatedAt,
+  });
+  await seed([row("bob-old", "bob", 1), row("bob-open", "bob", 2), row("alice-new", "alice", 9)]);
+  folders = [account("alice"), account("bob")];
+  const controller = await launch();
+  await controller.selectChat("bob-open");
+  await controller.deleteChat("bob-open");
+  expect(controller.state.activeChatId).toBe("bob-old");
+  expect(controller.state.workspace?.rootUri).toBe(account("bob").url);
+});
 
 test("a chat that cannot finish closing is deleted without blocking the others", async () => {
   await seed([
@@ -1026,91 +1113,6 @@ test("a new chat can be started after the last one failed to open at startup", a
   expect(controller.hasChat("real")).toBe(true);
 });
 
-test("each account's chats open in its own folder when two share a server", async () => {
-  folders = [site("bob")];
-  await relaunch(async (controller) => {
-    chats.used.add(controller.state.activeChatId!);
-    chats.storedHaveMessages = true;
-  });
-  // Another account's folder is listed first now.
-  folders = [site("alice"), site("bob")];
-  const controller = await launch();
-  const bobs = controller.state.activeChatId!;
-  expect(controller.state.chats).toHaveLength(1);
-  expect(userOnScreen(controller)).toBe("bob");
-
-  await controller.selectWorkspace(site("alice").url);
-  expect(userOnScreen(controller)).toBe("alice");
-  const alices = controller.state.activeChatId!;
-  expect(alices).not.toBe(bobs);
-  chats.used.add(alices);
-  await controller.newConversation(site("bob").url);
-  expect(userOnScreen(controller)).toBe("bob");
-  chats.used.add(controller.state.activeChatId!);
-  // By id alone, the folder on screen is meant.
-  await controller.newConversation(controller.workspaces[0]!.id);
-  expect(userOnScreen(controller)).toBe("bob");
-
-  await controller.selectChat(alices);
-  expect(userOnScreen(controller)).toBe("alice");
-  await controller.selectChat(bobs);
-  expect(userOnScreen(controller)).toBe("bob");
-  await controller.deleteChat(bobs);
-  expect(userOnScreen(controller)).toBe("bob");
-});
-
-test("a chat opened while only another account's folder is open goes back to its own", async () => {
-  await seed([
-    {
-      id: "real",
-      title: "Deploy",
-      workspaceId: workspaceId(site("bob").url),
-      workspaceRoot: "ftp://bob@ftp.example.com/www/",
-    },
-  ]);
-  folders = [site("alice")];
-  await relaunch(async (controller) => {
-    // Still reachable, as when an account was renamed on the server.
-    expect(controller.state.activeChatId).toBe("real");
-  });
-  folders = [site("alice"), site("bob")];
-  const controller = await launch();
-  expect(controller.state.activeChatId).toBe("real");
-  expect(userOnScreen(controller)).toBe("bob");
-});
-
-test("a new chat in another account's folder is not the unused one of the first", async () => {
-  folders = [site("alice")];
-  const controller = await launch();
-  const first = controller.state.activeChatId!;
-  folders = [site("bob")];
-  await controller.refreshWorkspaces();
-  await controller.newConversation(controller.workspaces[0]!.id);
-  expect(userOnScreen(controller)).toBe("bob");
-  expect(controller.state.activeChatId).not.toBe(first);
-  // With only the password changed it is the same folder, and the unused chat is kept.
-  const second = controller.state.activeChatId;
-  folders = [site("bob", "changed")];
-  await controller.newConversation(controller.workspaces[0]!.id);
-  expect(controller.state.activeChatId).toBe(second);
-});
-
-test("a chat's row never holds the password or passphrase of its folder", async () => {
-  await seed([{ id: "old", title: "Deploy", workspaceId: legacyWorkspaceId(site("alice").url) }]);
-  folders = [site("alice")];
-  await relaunch(async (controller) => {
-    chats.used.add("old");
-    await controller.newConversation();
-  });
-  const store = new ChatStore();
-  await store.hydrate();
-  expect(store.list().map((chat) => chat.workspaceRoot)).toEqual([
-    "ftp://alice@ftp.example.com/www/",
-    "ftp://alice@ftp.example.com/www/",
-  ]);
-  expect(JSON.stringify(store.list())).not.toMatch(/s3cret|passphrase|pp"/);
-});
-
 test("deleting the open chat starts a new one when the next cannot open", async () => {
   await seed([
     { id: "a", title: "A", ...inProject(UUID_A), updatedAt: 90 },
@@ -1167,4 +1169,19 @@ test("chats follow an iOS folder whose name the host's history spells another wa
   const controller = await launch();
   expect(controller.state.activeChatId).toBe("real");
   expect(titles(controller)).toEqual(["Fix the build"]);
+});
+
+test("a chat's row never holds the login or passphrase of its folder", async () => {
+  const url = "ftp://alice:s3cret@ftp.example.com:21/www/?mode=passive&passphrase=pp";
+  await seed([{ id: "old", title: "Deploy", workspaceId: legacyWorkspaceId(url) }]);
+  folders = [{ url, title: "www" }];
+  await relaunch(async (controller) => {
+    chats.used.add("old");
+    await controller.newConversation();
+  });
+  const store = new ChatStore();
+  await store.hydrate();
+  expect(store.list()).toHaveLength(2);
+  for (const chat of store.list()) expect(chat.workspaceRoot).toMatch(/^ftp:\/\/ftp\.example\.com/);
+  expect(JSON.stringify(store.list())).not.toMatch(/s3cret|passphrase/);
 });

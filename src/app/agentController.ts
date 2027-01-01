@@ -53,15 +53,14 @@ import { sanitizeModelId } from "../providers/customModels";
 import { clampThinkingLevel } from "../providers/thinkingLevels";
 import { AcodeWorkspace } from "../workspace/acodeWorkspace";
 import { searchWorkspaceFiles, type MentionFile } from "../workspace/fileMentions";
-import {
-  legacyWorkspaceId,
-  rootKey,
-  sameAccount,
-  savedRoot,
-  stripCredentials,
-} from "../workspace/pathSandbox";
 import { settlesWithin } from "../core/settlesWithin";
-import { getAvailableWorkspaces, subscribeToSidebarFolders } from "../workspace/sidebarFolders";
+import { legacyWorkspaceId, rootKey, storedRoot, stripCredentials } from "../workspace/pathSandbox";
+import {
+  getAvailableWorkspaces,
+  openFolderUrl,
+  subscribeToSidebarFolders,
+  userOf,
+} from "../workspace/sidebarFolders";
 import { subscribeToSourceFiles } from "../workspace/sourceFile";
 
 export class AgentController {
@@ -235,7 +234,7 @@ export class AgentController {
     // Back to the chat that was open, not whichever one in its folder changed last.
     const last = this.#sessionStore.get(this.settings.value.activeChatId);
     let restored = false;
-    if (last && workspaces.some((workspace) => workspace.id === last.workspaceId)) {
+    if (last && folderOf(last, workspaces)) {
       try {
         await this.selectChat(last.id);
         restored = true;
@@ -528,56 +527,37 @@ export class AgentController {
   }
 
   /**
-   * Start a chat in a workspace, given by id or URI; without one, in the folder on screen. A
-   * chat nothing has happened in yet is kept, not duplicated.
+   * Start a chat in the chosen workspace, else in the active chat's. A chat nothing has happened
+   * in yet is kept, not duplicated. Accounts on one server share a workspace id, so a folder the
+   * user picked is given by its URI.
    */
   newConversation(workspaceIdOrUri?: string): Promise<void> {
     return this.#serialize(() => this.#newConversation(workspaceIdOrUri));
   }
 
   async #newConversation(workspaceIdOrUri?: string): Promise<void> {
-    const workspace = workspaceIdOrUri
-      ? this.#findWorkspace(workspaceIdOrUri)
-      : // No folder is on screen when the last chat could not be opened at startup.
-        (this.#state.workspace ?? this.#findWorkspace(this.settings.value.activeWorkspaceId));
-    if (!workspace) throw new Error("Open a project folder before starting the agent.");
     const active = this.#activeSession();
-    if (
-      active &&
-      sameFolder(active.workspace.info, workspace) &&
-      (await this.#isBlank(active.id))
-    ) {
+    const activeRoot = active?.workspace.info.rootUri;
+    const current = this.#state.workspace;
+    const open = this.workspaces;
+    // The picked folder may have been reopened under another URL since it was listed.
+    const root = workspaceIdOrUri ? openFolderUrl(workspaceIdOrUri) : activeRoot;
+    const workspace =
+      open.find((item) => item.rootUri === root) ??
+      open.find(
+        (item) =>
+          item.id ===
+          // No folder is on screen when the last chat could not be opened at startup.
+          (workspaceIdOrUri ?? current?.id ?? this.settings.value.activeWorkspaceId),
+      ) ??
+      (workspaceIdOrUri ? undefined : current);
+    if (!workspace) throw new Error("Open a project folder before starting the agent.");
+    if (active && activeRoot === workspace.rootUri && (await this.#isBlank(active.id))) {
       this.#emit();
       return;
     }
     await this.#openChat(createChatId(), workspace, {});
     void this.#pruneBlankChats();
-  }
-
-  /**
-   * An open folder by URI, or by id. Two accounts on one server share an id: then the one on
-   * screen is meant, else the one Acode lists first.
-   */
-  #findWorkspace(idOrUri: string | undefined): WorkspaceInfo | undefined {
-    const workspaces = this.workspaces;
-    const exact = workspaces.find((workspace) => workspace.rootUri === idOrUri);
-    if (exact) return exact;
-    const matches = workspaces.filter((workspace) => workspace.id === idOrUri);
-    const current = this.#state.workspace;
-    return matches.find((workspace) => current && sameFolder(workspace, current)) ?? matches[0];
-  }
-
-  /** The open folder a chat belongs to: its own account's, if that is open. */
-  #workspaceOf(chatId: string): WorkspaceInfo | undefined {
-    const open = this.#sessions.get(chatId)?.workspace.info;
-    const meta = this.#sessionStore.get(chatId);
-    const id = open?.id ?? meta?.workspaceId;
-    const root = open?.rootUri ?? meta?.workspaceRoot;
-    const matches = this.workspaces.filter((workspace) => workspace.id === id);
-    return (
-      matches.find((workspace) => root !== undefined && sameAccount(workspace.rootUri, root)) ??
-      matches[0]
-    );
   }
 
   /**
@@ -610,12 +590,17 @@ export class AgentController {
 
   async #selectChat(chatId: string): Promise<void> {
     await this.#sessionStore.hydrate();
-    const workspaceId =
-      this.#sessions.get(chatId)?.workspace.info.id ?? this.#sessionStore.get(chatId)?.workspaceId;
+    const chat = this.#sessions.get(chatId)?.meta ?? this.#sessionStore.get(chatId);
     // An id nothing is stored under is a deleted chat; opening it must not make a new one.
-    if (!workspaceId) throw new Error("That chat is no longer available.");
-    const info = this.#workspaceOf(chatId);
-    if (!info) throw new Error("Open the workspace for this chat first.");
+    if (!chat) throw new Error("That chat is no longer available.");
+    const workspaces = this.workspaces;
+    const info = folderOf(chat, workspaces);
+    if (!info)
+      throw new Error(
+        workspaces.some((workspace) => workspace.id === chat.workspaceId)
+          ? "This chat belongs to another account on this server. Open its folder with that account first."
+          : "Open the workspace for this chat first.",
+      );
     await this.#openChat(chatId, info);
   }
 
@@ -645,12 +630,12 @@ export class AgentController {
    */
   async #openNextChat(): Promise<void> {
     const workspaces = this.workspaces;
-    const current = this.#findWorkspace(this.#state.workspace?.id);
-    const chats = this.#sessionStore
-      .list()
-      .map((chat) => ({ id: chat.id, folder: this.#workspaceOf(chat.id) }))
-      .filter((chat) => chat.folder);
-    const next = chats.find((chat) => chat.folder?.rootUri === current?.rootUri) ?? chats[0];
+    const last = this.#state.workspace;
+    const current =
+      workspaces.find((workspace) => workspace.rootUri === last?.rootUri) ??
+      workspaces.find((workspace) => workspace.id === last?.id);
+    const chats = this.#sessionStore.list().filter((chat) => folderOf(chat, workspaces));
+    const next = chats.find((chat) => current && folderOf(chat, [current])) ?? chats[0];
     if (next) {
       try {
         await this.#selectChat(next.id);
@@ -741,7 +726,7 @@ export class AgentController {
     const moves = await this.#movedFolders();
     const workspaces = this.workspaces.map((info) => ({
       info,
-      root: savedRoot(info.rootUri),
+      root: storedRoot(info.rootUri),
       key: rootKey(info.rootUri),
       earlierIds: undefined as Set<string> | undefined,
     }));
@@ -755,10 +740,9 @@ export class AgentController {
       // folder's URI changes under an open chat only in parts its id leaves out; the host's
       // moves happen between launches.
       if (this.#sessions.has(chat.id)) continue;
-      const info = this.#workspaceOf(chat.id);
-      if (info) {
-        const root = rootToSave(chat, info);
-        if (chat.workspaceRoot !== root) await update(chat, { workspaceRoot: root });
+      const open = workspaces.find((workspace) => workspace.info.id === chat.workspaceId);
+      if (open) {
+        if (chat.workspaceRoot !== open.root) await update(chat, { workspaceRoot: open.root });
         continue;
       }
       const saved = chat.workspaceRoot;
@@ -846,15 +830,12 @@ export class AgentController {
   async #selectWorkspace(workspaceIdOrUri: string): Promise<void> {
     // A folder opened since startup may be one whose chats are filed under an earlier URI.
     await this.#rehomeChats();
-    const info = this.#findWorkspace(workspaceIdOrUri);
+    const info = this.workspaces.find(
+      (workspace) => workspace.id === workspaceIdOrUri || workspace.rootUri === workspaceIdOrUri,
+    );
     if (!info) throw new Error("The selected Acode workspace is no longer open.");
     this.settings.update({ activeWorkspaceId: info.id });
-    const existing = this.#sessionStore.list().find((item) => {
-      // An open chat stays on its account's folder, even while only another account's is open.
-      const open = this.#sessions.get(item.id)?.workspace.info;
-      if (open) return sameFolder(open, info);
-      return this.#workspaceOf(item.id)?.rootUri === info.rootUri;
-    });
+    const existing = this.#sessionStore.list().find((item) => folderOf(item, [info]));
     if (existing) await this.#openChat(existing.id, info);
     else await this.#openChat(createChatId(), info, {});
   }
@@ -1458,8 +1439,9 @@ export class AgentController {
     let session = this.#sessions.get(chatId);
     if (!session) {
       await this.#sessionStore.hydrate();
+      const workspaceRoot = storedRoot(info.rootUri);
+      const workspaceUser = info.remote ? userOf(info.rootUri) : undefined;
       let meta = this.#sessionStore.get(chatId);
-      const workspaceRoot = rootToSave(meta, info);
       const created = !meta;
       if (!meta) {
         if (!create) throw new Error("That chat is no longer available.");
@@ -1470,12 +1452,16 @@ export class AgentController {
           workspaceId: info.id,
           workspaceName: info.name,
           workspaceRoot,
+          workspaceUser,
           createdAt: now,
           updatedAt: now,
         };
         await this.#sessionStore.save(meta);
-      } else if (meta.workspaceId === info.id && meta.workspaceRoot !== workspaceRoot) {
-        meta = (await this.#sessionStore.update(chatId, { workspaceRoot })) ?? meta;
+      } else if (
+        meta.workspaceId === info.id &&
+        (meta.workspaceRoot !== workspaceRoot || meta.workspaceUser !== workspaceUser)
+      ) {
+        meta = (await this.#sessionStore.update(chatId, { workspaceRoot, workspaceUser })) ?? meta;
       }
       session = new AgentSession({
         meta,
@@ -1620,18 +1606,16 @@ export class AgentController {
 /** How long deleting a chat waits for its work to stop before it goes on without it. */
 const CLOSE_WAIT_MS = 5_000;
 
-/** Whether two workspaces are one folder of one account. */
-function sameFolder(left: WorkspaceInfo, right: WorkspaceInfo): boolean {
-  return left.id === right.id && sameAccount(left.rootUri, right.rootUri);
-}
-
-/**
- * The folder URI to keep with a chat shown in `info`. A chat opened in another account's folder
- * because its own is closed keeps its account, so it goes back once that one is open again.
- */
-function rootToSave(chat: ChatMeta | undefined, info: WorkspaceInfo): string {
-  const saved = chat?.workspaceRoot;
-  return saved !== undefined && !sameAccount(saved, info.rootUri) ? saved : savedRoot(info.rootUri);
+/** The open folder a chat belongs to. On a server, only the account the chat was made under. */
+function folderOf(
+  chat: Pick<ChatMeta, "workspaceId" | "workspaceUser">,
+  workspaces: readonly WorkspaceInfo[],
+): WorkspaceInfo | undefined {
+  return workspaces.find(
+    (workspace) =>
+      workspace.id === chat.workspaceId &&
+      (chat.workspaceUser === undefined || chat.workspaceUser === userOf(workspace.rootUri)),
+  );
 }
 
 /**

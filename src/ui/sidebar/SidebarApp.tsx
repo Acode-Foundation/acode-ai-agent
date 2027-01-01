@@ -105,16 +105,16 @@ export function SidebarApp({
     }
     void pickAcodeSelect(
       "Start a new session in",
-      // By position: two accounts on one server share an id, and a URI can hold a password.
+      // By position: accounts on one server share an id, and a URI can hold a password.
       workspaces.map((workspace, index) => ({
         value: String(index),
         text: workspace.name,
         icon: "folder",
       })),
-      String(workspaces.findIndex((workspace) => workspace.rootUri === state.workspace?.rootUri)),
+      String(workspaces.findIndex((item) => item.rootUri === state.workspace?.rootUri)),
     ).then((picked) => {
-      const workspace = picked ? workspaces[Number(picked)] : undefined;
-      if (workspace) void run(`new:${workspace.rootUri}`, () => onNewSession(workspace.rootUri));
+      const root = picked ? workspaces[Number(picked)]?.rootUri : undefined;
+      if (root) void run(`new:${root}`, () => onNewSession(root));
     });
   };
 
