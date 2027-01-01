@@ -2,6 +2,7 @@ import { useLayoutEffect, useMemo, useRef } from "preact/hooks";
 import type { WorkspaceInfo } from "../core/types";
 import { openCustomTab } from "../platform/authTab";
 import { highlightCodeBlocks } from "../platform/codeHighlight";
+import { openTab } from "../workspace/openTab";
 import { PathSandbox } from "../workspace/pathSandbox";
 import { copyText, playCopiedFeedback, swapCopyGlyphs } from "./CopyButton";
 import { renderMarkdown } from "./markdownRender";
@@ -125,7 +126,7 @@ function openWorkspacePath(path: string, workspace?: WorkspaceInfo): void {
   const uri = resolveWorkspaceUri(path, workspace);
   if (!uri) return;
   try {
-    const existing = window.editorManager?.getFile(uri, "uri");
+    const existing = openTab(uri);
     if (existing) {
       existing.makeActive();
       return;

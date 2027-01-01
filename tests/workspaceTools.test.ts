@@ -3,6 +3,8 @@ import { createWorkspaceTools } from "../src/tools/createTools.ts";
 import { WorkspaceExecutionEnv } from "../src/tools/workspaceEnv.ts";
 import { legacyTool } from "./toolHarness.ts";
 import { describeError } from "../src/tools/errors.ts";
+import { openAcodeUri } from "../src/platform/deviceImage";
+import { openWorkspaceFile } from "../src/platform/editorNavigation";
 import { AcodeWorkspace } from "../src/workspace/acodeWorkspace.ts";
 import { searchWorkspaceFiles } from "../src/workspace/fileMentions.ts";
 
@@ -313,6 +315,8 @@ test("a tab opened before a remote folder's password changed is still the file's
     type: "editor",
     loaded: true,
     isUnsaved: true,
+    readOnly: false,
+    makeActive: vi.fn(),
     session: {
       getValue: () => value,
       setValue: (next: string) => {
@@ -328,6 +332,7 @@ test("a tab opened before a remote folder's password changed is still the file's
     });
   const { uris } = indexedAcode([site("alice", "new", "active")]);
   const workspace = new AcodeWorkspace(site("alice", "old"), "www");
+  const wanted = file("alice", "new", "active");
   const old = tab(file("alice", "old"), "unsaved");
   const bobs = tab(file("bob", "pw"), "bob's");
 
@@ -340,6 +345,14 @@ test("a tab opened before a remote folder's password changed is still the file's
   show(bobs, old);
   uris.length = 0;
   expect(await workspace.readText("a b.txt")).toBe("unsaved");
+  // The tab is moved to the folder's URL: saving uses the new login, and opening the file from
+  // the chat shows this tab rather than a second one without the edit.
+  expect(old.uri).toBe(wanted);
+  expect(openWorkspaceFile("a b.txt", workspace.info)).toBe(true);
+  expect(old.makeActive).toHaveBeenCalledTimes(1);
+  await openAcodeUri(wanted);
+  expect(old.makeActive).toHaveBeenCalledTimes(2);
+  expect(bobs.uri).toBe(file("bob", "pw"));
   expect(await workspace.writeText("a b.txt", "edited")).toBe("buffer");
   expect(old.session.getValue()).toBe("edited");
   expect(bobs.session.getValue()).toBe("bob's");
@@ -349,9 +362,38 @@ test("a tab opened before a remote folder's password changed is still the file's
   );
 
   // Opened again since under the new URL: that exact tab comes first.
-  const current = tab(file("alice", "new", "active"), "current");
-  show(old, current);
+  const current = tab(wanted, "current");
+  const older = tab(file("alice", "old"), "older");
+  show(older, current);
   expect(await workspace.readText("a b.txt")).toBe("current");
+  expect(older.uri).toBe(file("alice", "old"));
+
+  // Opening the file before the agent touched it finds the old tab as well.
+  show(older);
+  expect(openWorkspaceFile("a b.txt", workspace.info)).toBe(true);
+  expect(older.makeActive).toHaveBeenCalledTimes(1);
+
+  // Acode makes a tab writable when its URL changes; a read-only one stays read-only.
+  const locked = tab(file("alice", "old"), "locked");
+  let uri = locked.uri;
+  Object.defineProperty(locked, "uri", {
+    get: () => uri,
+    set: (next: string) => {
+      uri = next;
+      locked.readOnly = false;
+    },
+  });
+  locked.readOnly = true;
+  show(locked);
+  await expect(workspace.writeText("a b.txt", "x")).rejects.toThrow("read-only");
+  expect(locked).toMatchObject({ uri: wanted, readOnly: true });
+
+  // While the folder is closed, the chat's URL may be the outdated one: the tab stays put.
+  indexedAcode([site("bob", "pw")]);
+  const newer = tab(file("alice", "newest"), "newest");
+  show(newer);
+  expect(await workspace.readText("a b.txt")).toBe("newest");
+  expect(newer.uri).toBe(file("alice", "newest"));
 });
 
 test("a workspace follows its own folder and never another account's", () => {

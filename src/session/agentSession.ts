@@ -192,7 +192,7 @@ export class AgentSession {
   #resources: WorkspaceResources = { skills: [], promptTemplates: [], skillRoots: [] };
   /** The newest load of `#resources`; an older one still running ends with it. */
   #resourceLoad?: Promise<void>;
-  /** Settles once the first load has ended or the chat is closed; runs wait for it. */
+  /** Settles once a load has succeeded, the first one failed, or the chat closed; runs wait. */
   #resourcesReady: Promise<void>;
   #endResourceWait!: () => void;
   #tasks = new TaskList();
@@ -351,6 +351,8 @@ export class AgentSession {
     const harness = this.#harness;
     // A reply wakes the parked `ask_user_question` call it answers.
     this.questionGate.connect(async (taskId, result) => {
+      // The reply continues the run, like a prompt does.
+      await this.#awaitResources();
       await harness.signal(taskId, QuestionnaireAnswer, ANSWER_KEY, encodeAnswer(result), context);
     });
     // Work the previous app session left running waits for the user to resume it. Calls parked on
@@ -467,6 +469,8 @@ export class AgentSession {
       if (this.#resourceLoad !== load) return this.#resourceLoad;
       this.#resources = resources;
       this.#installExtensions();
+      // A reload can be done long before the first load gives up on a server.
+      this.#endResourceWait();
       // While the chat is still opening, `#activate` publishes them.
       if (this.#view) this.#publish();
     });

@@ -1,4 +1,5 @@
 import { fileName } from "../workspace/fileMentions";
+import { openTab } from "../workspace/openTab";
 import { imageContentFromBytes, mimeFromName } from "./promptImages";
 import { detectSupportedImageMimeType } from "../tools/textFiles";
 import type { DraftImage } from "../ui/composerDraft";
@@ -65,7 +66,7 @@ export async function previewImageInAcode(image: {
 }
 
 export async function openAcodeUri(uri: string, name = fileNameFromUri(uri)): Promise<void> {
-  const existing = editorManager.getFile(uri, "uri");
+  const existing = openTab(uri);
   if (existing) {
     existing.makeActive();
     return;

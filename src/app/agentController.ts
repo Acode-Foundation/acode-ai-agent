@@ -277,10 +277,7 @@ export class AgentController {
     const prompt = text.trim();
     const session = this.#activeSession();
     if (!session) throw new Error("Open a project folder before starting the agent.");
-    // From here the chat is in use, though nothing is stored until the prompt is submitted.
-    const sending = session.id;
-    this.#sending.set(sending, (this.#sending.get(sending) ?? 0) + 1);
-    try {
+    await this.#whileSending(session.id, async () => {
       const attached = await collectPromptImages(
         prompt,
         images ?? [],
@@ -296,15 +293,29 @@ export class AgentController {
       try {
         await session.prompt(prompt, mode, attached);
       } catch (error) {
-        this.#state.error = error instanceof Error ? error.message : String(error);
-        this.#state.status = "error";
-        this.#emit();
+        // A prompt can wait a while for its folder; another chat may be on screen by now.
+        if (this.#activeId === session.id) {
+          this.#state.error = error instanceof Error ? error.message : String(error);
+          this.#state.status = "error";
+          this.#emit();
+        }
         throw error;
       }
+    });
+  }
+
+  /**
+   * Count a chat as in use while something is on its way into it: nothing is stored until the
+   * prompt is submitted, and until then the chat would pass for an unused one.
+   */
+  async #whileSending(chatId: string, work: () => Promise<void>): Promise<void> {
+    this.#sending.set(chatId, (this.#sending.get(chatId) ?? 0) + 1);
+    try {
+      await work();
     } finally {
-      const left = (this.#sending.get(sending) ?? 1) - 1;
-      if (left > 0) this.#sending.set(sending, left);
-      else this.#sending.delete(sending);
+      const left = (this.#sending.get(chatId) ?? 1) - 1;
+      if (left > 0) this.#sending.set(chatId, left);
+      else this.#sending.delete(chatId);
     }
   }
 
@@ -333,8 +344,10 @@ export class AgentController {
     );
     if (!command) throw new Error(`Unknown command: /${name}`);
     if (command.source !== "action") {
-      await this.#requireProviderAuth();
-      await session.invokeResource(command.name, args);
+      await this.#whileSending(session.id, async () => {
+        await this.#requireProviderAuth();
+        await session.invokeResource(command.name, args);
+      });
       return {};
     }
     switch (command.name) {

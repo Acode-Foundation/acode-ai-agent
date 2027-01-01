@@ -1,11 +1,6 @@
 import type { WorkspaceInfo } from "../core/types";
-import {
-  accountUri,
-  PathSandbox,
-  sameParentUri,
-  workspaceId,
-  workspaceRelativeFromIndex,
-} from "./pathSandbox";
+import { PathSandbox, sameParentUri, workspaceId, workspaceRelativeFromIndex } from "./pathSandbox";
+import { openTab } from "./openTab";
 import { openFolderUrl } from "./sidebarFolders";
 
 export { getAvailableWorkspaces } from "./sidebarFolders";
@@ -68,19 +63,6 @@ export type PathChange = {
 
 function sandboxFor(rootUri: string): PathSandbox {
   return new PathSandbox(rootUri, (root, path) => acode.joinUrl(root, path));
-}
-
-/**
- * The editor tab a file is open in. Acode looks tabs up by their exact URL, so a remote file
- * opened before its folder's password or options changed is found by account and path instead:
- * its unsaved edits must not be missed. Another account's tab is never taken for it.
- */
-function openTab(uri: string): Acode.EditorFile | undefined {
-  const exact = editorManager.getFile(uri, "uri");
-  if (exact) return exact;
-  const place = accountUri(uri);
-  if (!place) return undefined;
-  return (editorManager.files ?? []).find((file) => file?.uri && accountUri(file.uri) === place);
 }
 
 export class NotDirectoryError extends Error {

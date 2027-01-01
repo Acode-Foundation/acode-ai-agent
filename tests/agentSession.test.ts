@@ -334,6 +334,60 @@ test("a chat opens before its folder answers, and a prompt waits for the folder'
   expect(system).toContain("Ships the project");
 });
 
+test("an answer to an open question waits for the folder's skills too", async () => {
+  const env = environment();
+  const meta = env.newMeta("chat-ask-slow");
+  await env.store.save(meta);
+  const first = await env.open(meta);
+  env.faux.setResponses([...asking()]);
+  await first.session.prompt("set up caching");
+  await vi.waitFor(() => expect(first.session.questionGate.pending).toBeDefined());
+  await first.session.dispose();
+
+  env.files[".agents/skills/deploy/SKILL.md"] =
+    "---\nname: deploy\ndescription: Ships the project\n---\nRun it.";
+  const answer = slowWorkspace(env.workspace);
+  const requests: string[] = [];
+  env.faux.setResponses([
+    (request) => {
+      requests.push(JSON.stringify(request));
+      return fauxAssistantMessage("Redis it is.");
+    },
+  ]);
+  const { session } = await env.open(env.store.get("chat-ask-slow")!);
+  await vi.waitFor(() => expect(session.questionGate.pending).toBeDefined());
+  session.questionGate.submit(redis);
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(requests).toEqual([]);
+
+  answer();
+  await settle(
+    session,
+    (snapshot) => idle(snapshot) && JSON.stringify(snapshot.messages).includes("Redis it is."),
+  );
+  expect(requests).toHaveLength(1);
+  expect(requests[0]).toContain("Ships the project");
+});
+
+test("a reload that succeeds lets a prompt go that the first load still holds", async () => {
+  const env = environment();
+  const answers = env.workspace.walk;
+  slowWorkspace(env.workspace);
+  const meta = env.newMeta("chat-reload");
+  await env.store.save(meta);
+  const { session } = await env.open(meta);
+  env.faux.setResponses([fauxAssistantMessage("Done.")]);
+  const sent = session.prompt("Ship it");
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  expect(session.snapshot.messages).toEqual([]);
+  // The server is back, though the first read of it still hangs.
+  env.workspace.walk = answers;
+  await session.reloadResources();
+  await sent;
+  await settle(session, idle);
+  expect(JSON.stringify(session.snapshot.messages)).toContain("Done.");
+});
+
 test("closing a chat whose folder never answers ends the prompt waiting in it", async () => {
   const env = environment();
   slowWorkspace(env.workspace);

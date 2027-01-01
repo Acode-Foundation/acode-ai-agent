@@ -1185,3 +1185,58 @@ test("a chat's row never holds the login or passphrase of its folder", async () 
   for (const chat of store.list()) expect(chat.workspaceRoot).toMatch(/^ftp:\/\/ftp\.example\.com/);
   expect(JSON.stringify(store.list())).not.toMatch(/s3cret|passphrase/);
 });
+
+test("a prompt that fails after its chat was left does not mark the chat on screen", async () => {
+  await seed([
+    { id: "a", title: "A", ...inProject(UUID_A), updatedAt: 90 },
+    { id: "b", title: "B", ...inProject(UUID_A), updatedAt: 50 },
+  ]);
+  folders = [project(UUID_A)];
+  const controller = await launch();
+  vi.spyOn(controller.providers.models, "checkAuth").mockResolvedValue({} as never);
+  const fail: Array<(error: Error) => void> = [];
+  const prompt = vi.fn(() => new Promise<void>((_, reject) => fail.push(reject)));
+  Object.assign(chats.sessions.get("a")!, { prompt });
+  const left = controller.send("hello").catch((error: Error) => error.message);
+  await vi.waitFor(() => expect(prompt).toHaveBeenCalledTimes(1));
+  await controller.selectChat("b");
+  fail[0]!(new Error("The chat was closed."));
+  expect(await left).toBe("The chat was closed.");
+  expect(controller.state).toMatchObject({ activeChatId: "b", status: "ready" });
+  expect(controller.state.error).toBeUndefined();
+  // In the chat on screen it does show.
+  await controller.selectChat("a");
+  const shown = controller.send("hello").catch((error: Error) => error.message);
+  await vi.waitFor(() => expect(prompt).toHaveBeenCalledTimes(2));
+  fail[1]!(new Error("No connection"));
+  await shown;
+  expect(controller.state).toMatchObject({ status: "error", error: "No connection" });
+});
+
+test("a chat a skill command is waiting in is not cleaned up", async () => {
+  await seed([{ id: "used", title: "Fix the build", ...inProject(UUID_A) }]);
+  folders = [project(UUID_A)];
+  const controller = await launch();
+  await controller.newConversation();
+  const target = controller.state.activeChatId!;
+  vi.spyOn(controller.providers.models, "checkAuth").mockResolvedValue({} as never);
+  let finish = () => {};
+  const invokeResource = vi.fn(() => new Promise<void>((resolve) => (finish = resolve)));
+  const session = chats.sessions.get(target)! as unknown as { snapshot: object };
+  const snapshot = { ...session.snapshot, commands: [{ name: "skill:deploy", source: "skill" }] };
+  Object.defineProperty(session, "snapshot", { value: snapshot });
+  Object.assign(session, { invokeResource });
+  const sent = controller.executeSlashCommand("skill:deploy", "");
+  await vi.waitFor(() => expect(invokeResource).toHaveBeenCalled());
+  await controller.selectChat("used");
+  await controller.newConversation();
+  await controller.idle();
+  expect(controller.hasChat(target)).toBe(true);
+  finish();
+  await sent;
+  // Nothing came of it after all: unused again.
+  chats.used.add(controller.state.activeChatId!);
+  await controller.newConversation();
+  await controller.idle();
+  expect(controller.hasChat(target)).toBe(false);
+});
