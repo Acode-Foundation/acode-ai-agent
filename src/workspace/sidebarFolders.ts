@@ -51,11 +51,14 @@ export function openFolderUrl(rootUri: string): string {
   // First the folder itself, as Acode lists it first: that listing is the one Acode keeps indexed.
   const spelling = folderSpelling(rootUri);
   for (const { url } of open) if (url === rootUri || folderSpelling(url) === spelling) return url;
-  // Then the same place with other connection details, the same account before another.
+  // Then the same place reached with other connection details, by the same account only: on a
+  // server another account's folder can be a different directory, and a chat never moves to it.
   const id = folderId(rootUri);
-  const same = open.map((folder) => folder.url).filter((url) => folderId(url) === id);
   const user = userOf(rootUri);
-  return same.find((url) => userOf(url) === user) ?? same[0] ?? rootUri;
+  return (
+    open.map((folder) => folder.url).find((url) => folderId(url) === id && userOf(url) === user) ??
+    rootUri
+  );
 }
 
 const folderIds = new Map<string, string>();

@@ -284,7 +284,7 @@ test("a chat on a remote folder reaches files with the password the folder was r
   expect(workspace.info.rootUri).toBe(site("new"));
 });
 
-test("a workspace follows its own folder, and another account's only when its own is closed", () => {
+test("a workspace follows its own folder and never another account's", () => {
   const site = (user: string, slash = "", password = "pw") =>
     `ftp://${user}:${password}@host:21/www${slash}?mode=passive`;
   const root = (chatRoot: string, open: string[]) => {
@@ -310,8 +310,9 @@ test("a workspace follows its own folder, and another account's only when its ow
   expect(root(site("alice"), [site("bob"), site("alice", "/", "new")])).toBe(
     site("alice", "/", "new"),
   );
-  // Only another account has the path open: the chat is listed under that folder and works in it.
-  expect(root(site("alice"), [site("bob", "/")])).toBe(site("bob", "/"));
+  // Another account on that server may land in another directory: the chat stays on its own.
+  expect(root(site("alice"), [site("bob", "/")])).toBe(site("alice"));
+  expect(root(site("alice"), [site("bob"), site("bob", "/", "new")])).toBe(site("alice"));
 });
 
 test("list_dir shows folders first with trailing slashes and hidden files", async () => {
