@@ -190,6 +190,11 @@ export class AgentSession {
   #contextTokens = 0;
   #contextTokensFor?: EntryId;
   #resources: WorkspaceResources = { skills: [], promptTemplates: [], skillRoots: [] };
+  /** The newest load of `#resources`; an older one still running ends with it. */
+  #resourceLoad?: Promise<void>;
+  /** Settles once the first load has ended or the chat is closed; runs wait for it. */
+  #resourcesReady: Promise<void>;
+  #endResourceWait!: () => void;
   #tasks = new TaskList();
   #cadence = createCadenceState();
   #unsubscribers: Array<() => void> = [];
@@ -249,6 +254,7 @@ export class AgentSession {
     this.mutationGate = options.mutationGate;
     this.#env = new WorkspaceExecutionEnv(options.workspace);
     this.#editRecorder = createEditRecorder((path) => this.#currentContent(path));
+    this.#resourcesReady = new Promise((resolve) => (this.#endResourceWait = resolve));
   }
 
   get title(): string {
@@ -315,9 +321,11 @@ export class AgentSession {
   }
 
   async #open(): Promise<void> {
-    const settings = this.#settings();
-    this.#resources = await loadWorkspaceResources(this.workspace, settings.globalSkillRoots);
-    this.#stillOpening();
+    // Folders are read without holding the chat closed: an unreachable server answers only after
+    // minutes, and other chats wait for this one to open.
+    void this.#loadResources()
+      .catch((error) => console.warn("AI skills and prompts could not be loaded", error))
+      .finally(this.#endResourceWait);
     this.#installExtensions();
     const storage = await this.#store.openStorage(this.id);
     this.#storage = storage;
@@ -359,7 +367,10 @@ export class AgentSession {
         message:
           "This chat was interrupted when the app closed. Resume to continue from Pi's last durable checkpoint.",
       };
-    } else this.#harness.resume();
+    } else
+      void this.#resourcesReady.then(() => {
+        if (!this.#disposed) harness.resume();
+      });
     this.#unsubscribers.push(
       this.#tasks.subscribe(() => {
         this.#saveTasks();
@@ -439,15 +450,34 @@ export class AgentSession {
   }
 
   async reloadResources(): Promise<{ skills: string[]; prompts: string[]; roots: string[] }> {
-    const settings = this.#settings();
-    this.#resources = await loadWorkspaceResources(this.workspace, settings.globalSkillRoots);
-    this.#installExtensions();
-    this.#publish();
+    await this.#loadResources();
     return {
       skills: this.#resources.skills.map((skill) => skill.name),
       prompts: this.#resources.promptTemplates.map((prompt) => prompt.name),
       roots: this.#resources.skillRoots,
     };
+  }
+
+  #loadResources(): Promise<void> {
+    const load: Promise<void> = loadWorkspaceResources(
+      this.workspace,
+      this.#settings().globalSkillRoots,
+    ).then((resources) => {
+      if (this.#disposed) return;
+      if (this.#resourceLoad !== load) return this.#resourceLoad;
+      this.#resources = resources;
+      this.#installExtensions();
+      // While the chat is still opening, `#activate` publishes them.
+      if (this.#view) this.#publish();
+    });
+    this.#resourceLoad = load;
+    return load;
+  }
+
+  /** A run needs the chat's skills in its system prompt, so it starts only once they are read. */
+  async #awaitResources(): Promise<void> {
+    await this.#resourcesReady;
+    if (this.#disposed) throw new Error("The chat was closed.");
   }
 
   applySettings(): void {
@@ -464,6 +494,7 @@ export class AgentSession {
 
   /** `/skill:name` and prompt templates become an ordinary user message. */
   async invokeResource(commandName: string, args: string): Promise<void> {
+    await this.#awaitResources();
     if (commandName.startsWith("skill:")) {
       const name = commandName.slice("skill:".length).toLowerCase();
       const skill = this.#resources.skills.find((item) => item.name.toLowerCase() === name);
@@ -479,6 +510,7 @@ export class AgentSession {
   }
 
   async compact(instructions?: string): Promise<void> {
+    await this.#awaitResources();
     const harness = this.#requireHarness();
     const task = await this.#requireConversation().compact(
       instructions?.trim() || undefined,
@@ -612,6 +644,7 @@ export class AgentSession {
     mode: "steer" | "followUp" = "steer",
     images?: ImageContent[],
   ): Promise<void> {
+    await this.#awaitResources();
     const conversation = this.#requireConversation();
     const attachments = toPiImages(images ?? []);
     const content = attachments.length
@@ -675,6 +708,7 @@ export class AgentSession {
 
   /** Run again from the context as it is, after a run that ended without an answer. */
   async continueRun(): Promise<void> {
+    await this.#awaitResources();
     const conversation = this.#requireConversation();
     this.#runError = undefined;
     this.#recovery = undefined;
@@ -684,6 +718,7 @@ export class AgentSession {
   }
 
   async resume(): Promise<void> {
+    await this.#awaitResources();
     if (!this.#recovery) throw new Error("There is no interrupted run to resume.");
     this.#recovery = undefined;
     this.#runError = undefined;
@@ -776,6 +811,7 @@ export class AgentSession {
 
   async dispose(): Promise<void> {
     this.#disposed = true;
+    this.#endResourceWait();
     // An open question stays parked in the chat and is shown again when it reopens.
     this.questionGate.clear();
     this.#view?.dispose();
