@@ -1393,12 +1393,6 @@ export class AgentController {
     create?: Partial<Pick<ChatMeta, "title">>,
   ): Promise<void> {
     let session = this.#sessions.get(chatId);
-    if (session && session.workspace.info.rootUri !== info.rootUri && this.#idle(chatId, session)) {
-      // Its folder was closed and opened again under the other spelling of its URI. Acode keeps
-      // its file index under the spelling that is open, so the chat is reopened on that one.
-      await this.#closeSession(chatId);
-      session = undefined;
-    }
     if (!session) {
       await this.#sessionStore.hydrate();
       const workspaceRoot = stripCredentials(info.rootUri);
@@ -1474,16 +1468,6 @@ export class AgentController {
     this.#state.questionnaire = session.questionGate.pending;
     await this.#showChatModel(session);
     this.#applyActiveSnapshot();
-  }
-
-  /** Whether a chat's session can be closed and opened again without losing anything. */
-  #idle(chatId: string, session: AgentSession): boolean {
-    return (
-      !this.#sending.has(chatId) &&
-      !session.snapshot.isRunning &&
-      !session.snapshot.queued.length &&
-      !session.mutationGate.pending
-    );
   }
 
   /** Point the picker at the chat's model, falling back when its provider is gone. */

@@ -23,11 +23,16 @@ export function getAvailableWorkspaces(): WorkspaceInfo[] {
   return getAddedFolders()
     .map((folder) => workspaceFromFolder(folder))
     .filter((workspace) => {
-      const spelling = workspace.rootUri.replace(/\/+(?=$|\?)/, "");
+      const spelling = folderSpelling(workspace.rootUri);
       if (spellings.has(spelling)) return false;
       spellings.add(spelling);
       return true;
     });
+}
+
+/** A folder URL without the trailing slash Acode adds or leaves out depending on how it was opened. */
+export function folderSpelling(url: string): string {
+  return url.replace(/\/+(?=$|\?)/, "");
 }
 
 export function workspaceFromFolder(folder: Acode.Folder): WorkspaceInfo {

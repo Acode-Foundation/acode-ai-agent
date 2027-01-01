@@ -1,5 +1,6 @@
 import type { WorkspaceInfo } from "../core/types";
 import { PathSandbox, sameParentUri, workspaceId, workspaceRelativeFromIndex } from "./pathSandbox";
+import { folderSpelling, getAddedFolders } from "./sidebarFolders";
 
 export { getAvailableWorkspaces } from "./sidebarFolders";
 
@@ -84,6 +85,18 @@ export class AcodeWorkspace {
       remote: scheme === "ftp" || scheme === "sftp",
     };
     this.sandbox = new PathSandbox(rootUri, (root, path) => acode.joinUrl(root, path));
+  }
+
+  /**
+   * The root as Acode has the folder open now. Acode keeps its file index under that exact URL,
+   * and a folder closed and opened again another way can come back with or without its
+   * trailing slash while a chat is still working in it.
+   */
+  get indexRoot(): string {
+    const root = this.info.rootUri;
+    const open = getAddedFolders().map((folder) => folder.url);
+    if (open.includes(root)) return root;
+    return open.find((url) => folderSpelling(url) === folderSpelling(root)) ?? root;
   }
 
   async readText(path: string): Promise<string> {
@@ -491,10 +504,11 @@ export class AcodeWorkspace {
   /** Number of indexed files under `path`, or `undefined` when the native index is unavailable. */
   async indexedFileCount(path = ""): Promise<number | undefined> {
     const index = nativeFileIndex();
-    if (!index?.supports(this.info.rootUri)) return undefined;
+    const root = this.indexRoot;
+    if (!index?.supports(root)) return undefined;
     try {
-      await index.whenReady([this.info.rootUri]);
-      const { entries } = await queryIndexedFiles(index, this.info.rootUri, false);
+      await index.whenReady([root]);
+      const { entries } = await queryIndexedFiles(index, root, false);
       return entries.filter((item) => {
         const entry = this.#fromIndex(item);
         return entry.isFile && inScope(entry.path, path) && !isIgnored(entry.path, path);
@@ -530,11 +544,11 @@ export class AcodeWorkspace {
 
   async #listIndexedChildren(parentUri: string, rescan = false): Promise<FileEntry[] | undefined> {
     const index = nativeFileIndex();
-    if (!index?.supports(this.info.rootUri)) return undefined;
-    if (rescan)
-      await index.scan({ url: this.info.rootUri, name: this.info.name }).catch(() => undefined);
-    await index.whenReady([this.info.rootUri]);
-    const { entries } = await queryIndexedFiles(index, this.info.rootUri, true);
+    const root = this.indexRoot;
+    if (!index?.supports(root)) return undefined;
+    if (rescan) await index.scan({ url: root, name: this.info.name }).catch(() => undefined);
+    await index.whenReady([root]);
+    const { entries } = await queryIndexedFiles(index, root, true);
     if (!entries.length && !rescan) return this.#listIndexedChildren(parentUri, true);
     return entries
       .filter((entry) => sameParentUri(entry.parentUrl || entry.parent, parentUri))
@@ -547,13 +561,14 @@ export class AcodeWorkspace {
     signal?: AbortSignal,
   ): Promise<WalkResult | undefined> {
     const index = nativeFileIndex();
-    if (!index?.supports(this.info.rootUri)) return undefined;
-    await index.whenReady([this.info.rootUri]);
-    let files = await queryIndexedFiles(index, this.info.rootUri, false);
+    const root = this.indexRoot;
+    if (!index?.supports(root)) return undefined;
+    await index.whenReady([root]);
+    let files = await queryIndexedFiles(index, root, false);
     if (!files.entries.length) {
-      await index.scan({ url: this.info.rootUri, name: this.info.name }).catch(() => undefined);
-      await index.whenReady([this.info.rootUri]);
-      files = await queryIndexedFiles(index, this.info.rootUri, false);
+      await index.scan({ url: root, name: this.info.name }).catch(() => undefined);
+      await index.whenReady([root]);
+      files = await queryIndexedFiles(index, root, false);
     }
     let matched = 0;
     for (const item of files.entries) {

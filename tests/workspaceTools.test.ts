@@ -4,6 +4,7 @@ import { WorkspaceExecutionEnv } from "../src/tools/workspaceEnv.ts";
 import { legacyTool } from "./toolHarness.ts";
 import { describeError } from "../src/tools/errors.ts";
 import { AcodeWorkspace } from "../src/workspace/acodeWorkspace.ts";
+import { searchWorkspaceFiles } from "../src/workspace/fileMentions.ts";
 
 const ROOT = "file:///project";
 
@@ -152,6 +153,100 @@ test("glob says what Acode's index leaves out", async () => {
       "[Not searched: hidden (dot) files and folders and excluded folders (node_modules, vendor), " +
       "which Acode's file index leaves out. Use list_dir, or pass one as path, to look inside it.]",
   );
+});
+
+/** Acode with a file index, and `open` as the URLs of its open folders; records the roots asked for. */
+function indexedAcode(open: string[]) {
+  const roots: string[] = [];
+  const asked = (root: string) => {
+    roots.push(root);
+    return true;
+  };
+  const file = { isFile: true, isDirectory: false };
+  const entries = [
+    { ...file, path: "project/src/a.ts", name: "a.ts" },
+    { ...file, path: "project/notes.txt", name: "notes.txt", parentUrl: open[0] },
+  ];
+  const fileIndex = {
+    supports: asked,
+    whenReady: async (all: string[]) => void roots.push(...all),
+    scan: async (folder: { url: string }) => void roots.push(folder.url),
+    query: async (options: { roots: string[] }) => {
+      roots.push(...options.roots);
+      return { entries, hasMore: false, cursor: null };
+    },
+    search: (options: { roots: string[] }) => {
+      roots.push(...options.roots);
+      return {
+        id: "search",
+        result: Promise.resolve({ type: "done-searching", files: 1 }),
+        cancel: () => Promise.resolve(),
+      };
+    },
+  };
+  const settings = { value: { fileBrowser: { showHiddenFiles: false }, excludeFolders: [] } };
+  vi.stubGlobal("acode", {
+    joinUrl: (root: string, path: string) => `${root.replace(/\/+$/, "")}/${path}`,
+    // A folder Acode's own reader cannot list, so listing falls back to the index.
+    fsOperation: () => ({
+      lsDir: () => Promise.reject(new Error("entry.createReader is not a function")),
+    }),
+    require: (name: string) =>
+      name === "fileIndex"
+        ? fileIndex
+        : name === "settings"
+          ? settings
+          : name === "addedfolder"
+            ? open.map((url) => ({ url, title: "project" }))
+            : undefined,
+  });
+  vi.stubGlobal("editorManager", { files: [] });
+  return roots;
+}
+
+test.each([
+  ["with", `${ROOT}/`, ROOT],
+  ["without", ROOT, `${ROOT}/`],
+])(
+  "a chat's file search follows its folder when Acode reopens it %s a trailing slash",
+  async (_spelling, open, chatRoot) => {
+    const roots = indexedAcode([open]);
+    // The chat was opened on the other spelling, which Acode no longer keeps an index for.
+    const workspace = new AcodeWorkspace(chatRoot, "project");
+
+    const found = await tool(workspace, "glob", 10).execute("g", { pattern: "**/*.ts" });
+    await tool(workspace, "grep", 10).execute("s", { query: "TODO" });
+    const mentions = await searchWorkspaceFiles(workspace, "a");
+    const count = await workspace.indexedFileCount();
+    const listed = await workspace.list("");
+
+    expect(text(found).split("\n")[0]).toBe("src/a.ts");
+    expect(mentions).toEqual([{ path: "src/a.ts", name: "a.ts" }]);
+    expect(count).toBe(2);
+    expect(listed.map((entry) => entry.path)).toEqual(["notes.txt"]);
+    expect(new Set(roots)).toEqual(new Set([open]));
+    // Files are still read and written under the root the chat was opened on.
+    expect(workspace.sandbox.resolve("src/a.ts").uri).toBe(`${ROOT}/src/a.ts`);
+  },
+);
+
+test("the file index root is the chat's own folder unless Acode has it open another way", () => {
+  const options = "?mode=passive";
+  const site = (user: string, slash: string) => `ftp://${user}:pw@host:21/www${slash}${options}`;
+  const root = (chatRoot: string, open: string[]) => {
+    indexedAcode(open);
+    return new AcodeWorkspace(chatRoot, "project").indexRoot;
+  };
+
+  // Not open at all, or open as the chat has it: its own spelling.
+  expect(root(ROOT, [])).toBe(ROOT);
+  expect(root(ROOT, [`${ROOT}/`, ROOT])).toBe(ROOT);
+  expect(root(`${ROOT}/`, [ROOT, `${ROOT}/`])).toBe(`${ROOT}/`);
+  // Another folder is never taken for it: a sibling, a subfolder, another account's same path.
+  expect(root(ROOT, [`${ROOT}2/`, `${ROOT}/src/`])).toBe(ROOT);
+  expect(root(site("alice", ""), [site("bob", "/")])).toBe(site("alice", ""));
+  // A remote folder's slash sits before its options.
+  expect(root(site("alice", ""), [site("bob", "/"), site("alice", "/")])).toBe(site("alice", "/"));
 });
 
 test("list_dir shows folders first with trailing slashes and hidden files", async () => {
