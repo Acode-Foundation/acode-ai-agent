@@ -938,3 +938,58 @@ test("a folder closed while startup was still choosing a chat is applied afterwa
   await vi.waitFor(() => expect(controller.state.activeChatId).toBe("o"));
   expect(controller.state.workspace?.name).toBe("other");
 });
+
+const account = (user: string, slash = "/"): Folder => ({
+  url: `ftp://${user}:secret@ftp.example.com:21/site${slash}?mode=passive`,
+  title: user,
+});
+
+test("a new chat goes to the account that is open, not to an unused chat of another", async () => {
+  folders = [account("alice")];
+  const controller = await launch();
+  await controller.idle();
+  const first = controller.state.activeChatId;
+  folders = [account("bob")];
+  await controller.refreshWorkspaces();
+  await controller.newConversation();
+  expect(controller.state.activeChatId).not.toBe(first);
+  expect(controller.state.workspace?.rootUri).toBe(account("bob").url);
+});
+
+test("an unused chat is kept when its folder is open under the other spelling", async () => {
+  folders = [account("bob"), account("alice")];
+  await seed([{ id: "a", workspaceId: workspaceId(account("alice").url), workspaceUser: "alice" }]);
+  const controller = await launch();
+  await controller.selectChat("a");
+  expect(controller.state.workspace?.rootUri).toBe(account("alice").url);
+  folders = [account("bob"), account("alice", "")];
+  await controller.newConversation();
+  expect(controller.state.activeChatId).toBe("a");
+});
+
+test("a saved chat never opens in another account's folder", async () => {
+  folders = [account("alice")];
+  let chat: string | undefined;
+  await relaunch(async (controller) => {
+    chat = controller.state.activeChatId;
+    chats.used.add(chat!);
+    chats.storedHaveMessages = true;
+  });
+  folders = [account("bob")];
+  await relaunch(async (controller) => {
+    expect(controller.state.activeChatId).not.toBe(chat);
+    expect(controller.state.workspace?.rootUri).toBe(account("bob").url);
+    await expect(controller.selectChat(chat!)).rejects.toThrow("another account");
+  });
+  folders = [account("bob"), account("alice")];
+  const controller = await launch();
+  await controller.selectChat(chat!);
+  expect(controller.state.workspace?.rootUri).toBe(account("alice").url);
+});
+
+test("a server chat saved before accounts were recorded still opens", async () => {
+  await seed([{ id: "old", title: "Old", workspaceId: workspaceId(account("alice").url) }]);
+  folders = [account("alice")];
+  const controller = await launch();
+  expect(controller.state.activeChatId).toBe("old");
+});

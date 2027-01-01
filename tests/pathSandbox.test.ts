@@ -4,6 +4,7 @@ import {
   PathSandbox,
   rootKey,
   sameParentUri,
+  storedRoot,
   stripCredentials,
   workspaceId,
   workspaceRelativeFromIndex,
@@ -319,6 +320,15 @@ test("does not mix Acode ftp, sftp profile, file, and SAF workspaces", () => {
       "sftp://profile-k3m9x2ab/www",
     ),
   ).toBe(false);
+});
+
+test("a folder root is saved without its login even when the URL cannot be parsed", () => {
+  expect(storedRoot("sftp://alice:secret@my host:22/www/@scope")).toBe(
+    "sftp://my host:22/www/@scope",
+  );
+  expect(storedRoot("file:///storage/emulated/0/@scope/app")).toBe(
+    "file:///storage/emulated/0/@scope/app",
+  );
 });
 
 test("strips credentials from Acode FTP and legacy SFTP URLs", () => {
