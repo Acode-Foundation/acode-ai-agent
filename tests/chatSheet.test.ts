@@ -64,6 +64,14 @@ test("the session list keeps its folder when Acode reopens it under another URL"
   );
   expect(newConversation).toHaveBeenCalledExactlyOnceWith(site("bob", "new").url);
 
+  // Closed and added again, as when its password is corrected: the choice is kept.
+  folders = [other];
+  await show();
+  expect(shown()).toEqual(["In site", "In other"]);
+  folders = [site("bob", "newer"), other];
+  await show();
+  expect(shown()).toEqual(["In site"]);
+
   // Another account's folder is not the chosen one.
   folders = [site("alice", "pw"), other];
   await show();

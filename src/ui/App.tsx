@@ -853,13 +853,13 @@ export function ChatSheet({
   const [confirmId, setConfirmId] = useState<string | null>(null);
   /** Root URI the chosen folder had when it was chosen, or "all". */
   const [chosen, setFilter] = useState<string>(state.workspace?.rootUri ?? "all");
-  // Acode may have reopened the folder under another URL since.
-  const filter = chosen === "all" ? chosen : openFolderUrl(chosen);
-  const filterId = workspaces.find((workspace) => workspace.rootUri === filter)?.id;
+  // Acode may have reopened the folder under another URL since. While it is closed all folders
+  // are shown, and the choice is kept: a new password means removing the folder and adding it.
+  const chosenRoot = openFolderUrl(chosen);
+  const shown = workspaces.find((workspace) => workspace.rootUri === chosenRoot);
+  const filter = shown?.rootUri ?? "all";
+  const filterId = shown?.id;
   const showFilter = workspaces.length > 0;
-  useEffect(() => {
-    if (filter !== "all" && !filterId) setFilter("all");
-  }, [filter, filterId]);
   const chats = useMemo(
     () => (filterId ? state.chats.filter((chat) => chat.workspaceId === filterId) : state.chats),
     [state.chats, filterId],
