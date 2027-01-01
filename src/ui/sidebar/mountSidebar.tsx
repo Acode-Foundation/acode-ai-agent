@@ -8,7 +8,7 @@ type SidebarActions = {
   onOpenAgent(): void;
   onOpenSession(chatId: string): Promise<void>;
   onOpenSessionInNewTab(chatId: string): Promise<void>;
-  onNewSession(workspaceId: string): Promise<void>;
+  onNewSession(rootUri: string): Promise<void>;
   onDeleteSession(chatId: string): Promise<void>;
   onCreateProject(name: string): Promise<WorkspaceInfo>;
 };

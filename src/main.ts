@@ -232,12 +232,15 @@ class AcodeAiAgentPlugin {
     if (!uri) return undefined;
     const active = controller.state.workspace;
     const candidates = active
-      ? [active, ...controller.workspaces.filter((workspace) => workspace.id !== active.id)]
+      ? [
+          active,
+          ...controller.workspaces.filter((workspace) => workspace.rootUri !== active.rootUri),
+        ]
       : controller.workspaces;
     for (const workspace of candidates) {
       const path = new PathSandbox(workspace.rootUri, acode.joinUrl).relative(uri);
       if (!path) continue;
-      if (workspace.id !== active?.id) await controller.selectWorkspace(workspace.id);
+      if (workspace !== active) await controller.selectWorkspace(workspace.rootUri);
       return path;
     }
     return undefined;
@@ -338,9 +341,9 @@ class AcodeAiAgentPlugin {
             this.#openTab(`${TAB_ID}:${chatId}`, chatId);
             await controller.selectChat(chatId);
           },
-          onNewSession: async (workspaceId) => {
+          onNewSession: async (rootUri) => {
             this.open();
-            await controller.newConversation(workspaceId);
+            await controller.newConversation(rootUri);
           },
           onCreateProject: (name) => this.#createRandomProject(name),
           onDeleteSession: (chatId) => this.#deleteSession(chatId),

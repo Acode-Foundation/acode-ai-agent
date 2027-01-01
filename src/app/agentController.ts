@@ -56,6 +56,7 @@ import { searchWorkspaceFiles, type MentionFile } from "../workspace/fileMention
 import { legacyWorkspaceId, rootKey, storedRoot, stripCredentials } from "../workspace/pathSandbox";
 import {
   getAvailableWorkspaces,
+  openFolderUrl,
   subscribeToSidebarFolders,
   userOf,
 } from "../workspace/sidebarFolders";
@@ -524,21 +525,26 @@ export class AgentController {
     }
   }
 
-  /** Start a chat in a workspace. A chat nothing has happened in yet is kept, not duplicated. */
-  newConversation(workspaceId?: string): Promise<void> {
-    return this.#serialize(() => this.#newConversation(workspaceId));
+  /**
+   * Start a chat in the chosen workspace, else in the active chat's. A chat nothing has happened
+   * in yet is kept, not duplicated. Accounts on one server share a workspace id, so a folder the
+   * user picked is given by its URI.
+   */
+  newConversation(workspaceIdOrUri?: string): Promise<void> {
+    return this.#serialize(() => this.#newConversation(workspaceIdOrUri));
   }
 
-  async #newConversation(workspaceId?: string): Promise<void> {
-    const id = workspaceId ?? this.#state.workspace?.id;
+  async #newConversation(workspaceIdOrUri?: string): Promise<void> {
     const active = this.#activeSession();
     const activeRoot = active?.workspace.info.rootUri;
-    // Accounts on one server share an id: the active chat's own folder first, if it is open.
-    const open = this.workspaces.filter((item) => item.id === id);
+    const current = this.#state.workspace;
+    const open = this.workspaces;
+    // The picked folder may have been reopened under another URL since it was listed.
+    const root = workspaceIdOrUri ? openFolderUrl(workspaceIdOrUri) : activeRoot;
     const workspace =
-      open.find((item) => item.rootUri === activeRoot) ??
-      open[0] ??
-      (workspaceId ? undefined : this.#state.workspace);
+      open.find((item) => item.rootUri === root) ??
+      open.find((item) => item.id === (workspaceIdOrUri ?? current?.id)) ??
+      (workspaceIdOrUri ? undefined : current);
     if (!workspace) throw new Error("Open a project folder before starting the agent.");
     if (active && activeRoot === workspace.rootUri && (await this.#isBlank(active.id))) {
       this.#emit();
@@ -620,9 +626,12 @@ export class AgentController {
    */
   async #openNextChat(): Promise<void> {
     const workspaces = this.workspaces;
-    const current = workspaces.find((workspace) => workspace.id === this.#state.workspace?.id);
+    const last = this.#state.workspace;
+    const current =
+      workspaces.find((workspace) => workspace.rootUri === last?.rootUri) ??
+      workspaces.find((workspace) => workspace.id === last?.id);
     const chats = this.#sessionStore.list().filter((chat) => folderOf(chat, workspaces));
-    const next = chats.find((chat) => chat.workspaceId === current?.id) ?? chats[0];
+    const next = chats.find((chat) => current && folderOf(chat, [current])) ?? chats[0];
     if (next) {
       try {
         await this.#selectChat(next.id);
@@ -633,7 +642,7 @@ export class AgentController {
     }
     const workspace = current ?? workspaces[0];
     if (workspace) {
-      await this.#newConversation(workspace.id);
+      await this.#newConversation(workspace.rootUri);
       return;
     }
     this.#unbindUi();

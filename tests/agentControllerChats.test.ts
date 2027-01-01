@@ -993,3 +993,43 @@ test("a server chat saved before accounts were recorded still opens", async () =
   const controller = await launch();
   expect(controller.state.activeChatId).toBe("old");
 });
+
+test("a session starts in the project picked, not the active chat's account", async () => {
+  folders = [account("alice"), account("bob")];
+  const controller = await launch();
+  await controller.idle();
+  const alice = controller.state.activeChatId!;
+  expect(controller.state.workspace?.rootUri).toBe(account("alice").url);
+
+  await controller.newConversation(account("bob").url);
+  expect(controller.state.activeChatId).not.toBe(alice);
+  expect(controller.state.workspace?.rootUri).toBe(account("bob").url);
+
+  // With no project picked it stays in the active chat's.
+  chats.used.add(controller.state.activeChatId!);
+  await controller.newConversation();
+  expect(controller.state.workspace?.rootUri).toBe(account("bob").url);
+
+  // The list may still show the folder as it was spelled before it was reopened.
+  folders = [account("alice"), account("bob", "")];
+  await controller.newConversation(account("alice").url);
+  await controller.newConversation(account("bob").url);
+  expect(controller.state.workspace?.rootUri).toBe(account("bob", "").url);
+});
+
+test("deleting the open chat moves to another chat of the same account", async () => {
+  const row = (id: string, user: string, updatedAt: number) => ({
+    id,
+    title: id,
+    workspaceId: workspaceId(account(user).url),
+    workspaceUser: user,
+    updatedAt,
+  });
+  await seed([row("bob-old", "bob", 1), row("bob-open", "bob", 2), row("alice-new", "alice", 9)]);
+  folders = [account("alice"), account("bob")];
+  const controller = await launch();
+  await controller.selectChat("bob-open");
+  await controller.deleteChat("bob-open");
+  expect(controller.state.activeChatId).toBe("bob-old");
+  expect(controller.state.workspace?.rootUri).toBe(account("bob").url);
+});
