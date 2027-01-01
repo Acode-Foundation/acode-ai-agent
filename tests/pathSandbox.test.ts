@@ -387,6 +387,10 @@ test("a folder has one id with or without a trailing slash", () => {
   expect(workspaceId("sftp://me:secret@example.com/srv/app/")).toBe(
     workspaceId("sftp://example.com/srv/app"),
   );
+  // Acode puts a remote folder's options after the slash.
+  expect(workspaceId("ftp://alice:secret@ftp.example.com:21/www/?mode=passive")).toBe(
+    workspaceId("ftp://alice:secret@ftp.example.com:21/www?mode=passive"),
+  );
   expect(workspaceId(`${home}-2`)).not.toBe(workspaceId(home));
   // A folder's subfolder is another workspace.
   expect(workspaceId(`${home}/src`)).not.toBe(workspaceId(home));

@@ -236,9 +236,13 @@ export class AgentController {
         console.warn("The last open AI chat could not be restored", error);
       }
     }
+    const remembered = this.settings.value.activeWorkspaceId;
+    const moves = restored ? [] : await this.#movedFolders();
     const selected = restored
       ? undefined
-      : (workspaces.find((workspace) => workspace.id === this.settings.value.activeWorkspaceId) ??
+      : (workspaces.find((workspace) => workspace.id === remembered) ??
+        // 0.7.0 remembered the folder by the id it had then.
+        workspaces.find((workspace) => legacyIds(workspace.rootUri, moves).includes(remembered)) ??
         workspaces[0]);
     try {
       if (selected) await this.selectWorkspace(selected.id);
@@ -1389,6 +1393,12 @@ export class AgentController {
     create?: Partial<Pick<ChatMeta, "title">>,
   ): Promise<void> {
     let session = this.#sessions.get(chatId);
+    if (session && session.workspace.info.rootUri !== info.rootUri && this.#idle(chatId, session)) {
+      // Its folder was closed and opened again under the other spelling of its URI. Acode keeps
+      // its file index under the spelling that is open, so the chat is reopened on that one.
+      await this.#closeSession(chatId);
+      session = undefined;
+    }
     if (!session) {
       await this.#sessionStore.hydrate();
       const workspaceRoot = stripCredentials(info.rootUri);
@@ -1464,6 +1474,16 @@ export class AgentController {
     this.#state.questionnaire = session.questionGate.pending;
     await this.#showChatModel(session);
     this.#applyActiveSnapshot();
+  }
+
+  /** Whether a chat's session can be closed and opened again without losing anything. */
+  #idle(chatId: string, session: AgentSession): boolean {
+    return (
+      !this.#sending.has(chatId) &&
+      !session.snapshot.isRunning &&
+      !session.snapshot.queued.length &&
+      !session.mutationGate.pending
+    );
   }
 
   /** Point the picker at the chat's model, falling back when its provider is gone. */

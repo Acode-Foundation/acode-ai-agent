@@ -18,12 +18,16 @@ export function getAddedFolders(): Acode.Folder[] {
 
 export function getAvailableWorkspaces(): WorkspaceInfo[] {
   // Acode can have one folder open twice, with and without a trailing slash: one workspace.
-  const workspaces = new Map<string, WorkspaceInfo>();
-  for (const folder of getAddedFolders()) {
-    const workspace = workspaceFromFolder(folder);
-    if (!workspaces.has(workspace.id)) workspaces.set(workspace.id, workspace);
-  }
-  return [...workspaces.values()];
+  // Only that is merged: two accounts on one server share an id but are different folders.
+  const spellings = new Set<string>();
+  return getAddedFolders()
+    .map((folder) => workspaceFromFolder(folder))
+    .filter((workspace) => {
+      const spelling = workspace.rootUri.replace(/\/+(?=$|\?)/, "");
+      if (spellings.has(spelling)) return false;
+      spellings.add(spelling);
+      return true;
+    });
 }
 
 export function workspaceFromFolder(folder: Acode.Folder): WorkspaceInfo {

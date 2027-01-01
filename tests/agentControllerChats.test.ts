@@ -22,6 +22,8 @@ const chats = vi.hoisted(() => ({
   opening: [] as string[],
   /** Chats whose session was closed after it had finished opening, in order. */
   closedOnceOpen: [] as string[],
+  /** Chats whose session is in the middle of a run. */
+  running: new Set<string>(),
 }));
 
 vi.mock("../src/session/agentSession", () => {
@@ -67,7 +69,7 @@ vi.mock("../src/session/agentSession", () => {
         commands: [],
         tasks: [],
         edits: {},
-        isRunning: false,
+        isRunning: chats.running.has(this.id),
         compacting: false,
         hasEarlier: false,
         usage: { tokens: 0, cost: 0 },
@@ -141,6 +143,7 @@ beforeEach(() => {
   chats.openDelay = 0;
   chats.opening.length = 0;
   chats.closedOnceOpen.length = 0;
+  chats.running.clear();
   folders = [];
   const host = {
     require: (name: string) => (name === "addedfolder" ? folders : undefined),
@@ -342,7 +345,9 @@ test("an open chat stays usable when its folder is reopened under the other spel
   await controller.refreshWorkspaces();
   await controller.selectChat(chat);
   expect(controller.state.activeChatId).toBe(chat);
-  expect(controller.state.workspace?.name).toBe("quiet-forge-19");
+  // It runs on the folder as Acode has it open now, where Acode keeps its file index.
+  expect(controller.state.workspace?.rootUri).toBe(homeProject("slash").url);
+  expect(chats.opening.filter((id) => id === chat)).toHaveLength(2);
   // Going to the folder itself finds that chat; it does not start another.
   await controller.selectWorkspace(OTHER.url);
   await controller.selectWorkspace(homeProject("slash").url);
@@ -351,6 +356,60 @@ test("an open chat stays usable when its folder is reopened under the other spel
   expect(
     controller.state.chats.filter((item) => item.workspaceName === "quiet-forge-19"),
   ).toHaveLength(1);
+});
+
+test("a chat in the middle of a run is not reopened when its folder's spelling changes", async () => {
+  folders = [homeProject(), OTHER];
+  const controller = await launch();
+  const chat = controller.state.activeChatId!;
+  chats.used.add(chat);
+  chats.running.add(chat);
+  folders = [OTHER];
+  await controller.refreshWorkspaces();
+  folders = [OTHER, homeProject("slash")];
+  await controller.refreshWorkspaces();
+  await controller.selectChat(chat);
+  expect(controller.state.activeChatId).toBe(chat);
+  expect(chats.opening.filter((id) => id === chat)).toHaveLength(1);
+  expect(chats.closedOnceOpen).not.toContain(chat);
+});
+
+test("startup returns to the folder 0.7.0 remembered under its slash spelling", async () => {
+  folders = [OTHER, homeProject("slash")];
+  const setup = new AgentController(null);
+  setup.settings.update({
+    // The chat that was open is gone, so the remembered folder decides.
+    activeChatId: "deleted",
+    activeWorkspaceId: legacyWorkspaceId(homeProject("slash").url),
+  });
+  await setup.dispose();
+  const controller = await launch();
+  expect(controller.state.workspace?.name).toBe("quiet-forge-19");
+});
+
+test("a remote folder 0.7.0 knew with a slash before its options is found without it", async () => {
+  const site = (slash: string) => `ftp://alice:secret@ftp.example.com:21/www${slash}?mode=passive`;
+  await seed([{ id: "real", title: "Deploy", workspaceId: legacyWorkspaceId(site("/")) }]);
+  folders = [{ url: site(""), title: "www" }];
+  const controller = await launch();
+  await controller.idle();
+  expect(controller.state.activeChatId).toBe("real");
+  expect(titles(controller)).toEqual(["Deploy"]);
+});
+
+test("two accounts on one server stay two projects; one folder spelled twice is one", async () => {
+  const site = (user: string, slash: string) =>
+    `ftp://${user}:secret@ftp.example.com:21/site${slash}?mode=passive`;
+  folders = [
+    { url: site("alice", "/"), title: "site" },
+    { url: site("bob", "/"), title: "site" },
+    { url: site("alice", ""), title: "site" },
+  ];
+  const controller = await launch();
+  expect(controller.workspaces.map((workspace) => workspace.rootUri)).toEqual([
+    site("alice", "/"),
+    site("bob", "/"),
+  ]);
 });
 
 test("a folder Acode has open under both spellings is one project with one chat", async () => {
