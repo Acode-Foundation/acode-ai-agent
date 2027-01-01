@@ -357,6 +357,20 @@ test("an open chat stays usable when its folder is reopened under the other spel
   ).toHaveLength(1);
 });
 
+test("the chat on screen shows its folder's URL as soon as Acode reopens it another way", async () => {
+  folders = [homeProject()];
+  const controller = await launch();
+  const chat = controller.state.activeChatId!;
+  chats.used.add(chat);
+  expect(controller.state.workspace?.rootUri).toBe(homeProject().url);
+  // Nothing is selected again: the folder event alone brings the new URL to the chat view.
+  folders = [homeProject("slash")];
+  await controller.refreshWorkspaces();
+  expect(controller.state.activeChatId).toBe(chat);
+  expect(controller.state.workspace?.rootUri).toBe(homeProject("slash").url);
+  expect(chats.opening.filter((id) => id === chat)).toHaveLength(1);
+});
+
 test("startup returns to the folder 0.7.0 remembered under its slash spelling", async () => {
   folders = [OTHER, homeProject("slash")];
   const setup = new AgentController(null);

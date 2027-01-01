@@ -1358,6 +1358,9 @@ export class AgentController {
   }
 
   #emit(): void {
+    // The open chat's folder may have come back under another URL; links in the chat use it.
+    const followed = this.#activeSession()?.workspace.info;
+    if (followed && followed.id === this.#state.workspace?.id) this.#state.workspace = followed;
     this.#state.settings = { ...this.settings.value, ...this.#model() };
     this.#state.chats = this.#summaries();
     this.#state.activeChatId = this.#activeId;
