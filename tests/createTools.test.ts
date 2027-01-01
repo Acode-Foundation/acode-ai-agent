@@ -218,7 +218,6 @@ function fakeWorkspace(
       scheme: remote ? "sftp" : "file",
       remote,
     },
-    indexRoot: remote ? "sftp://workspace/project" : "file:///project",
     sandbox: { normalize: (path: string) => path },
     indexedFileCount: async () => undefined,
     readText: async (path: string) => files[path],

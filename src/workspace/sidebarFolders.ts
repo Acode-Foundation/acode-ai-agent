@@ -6,7 +6,12 @@ function acodeHost(): typeof acode | undefined {
 }
 
 export function getAddedFolders(): Acode.Folder[] {
-  const fromApi = acodeHost()?.require("addedfolder");
+  let fromApi: unknown;
+  try {
+    fromApi = acodeHost()?.require("addedfolder");
+  } catch {
+    // No host to ask, as in a worker or a test: no folders are open.
+  }
   const folders = Array.isArray(fromApi)
     ? fromApi
     : (globalThis as typeof globalThis & { addedFolder?: Acode.Folder[] }).addedFolder;
@@ -33,6 +38,45 @@ export function getAvailableWorkspaces(): WorkspaceInfo[] {
 /** A folder URL without the trailing slash Acode adds or leaves out depending on how it was opened. */
 export function folderSpelling(url: string): string {
   return url.replace(/\/+(?=$|\?)/, "");
+}
+
+/**
+ * The URL Acode has a folder open under now; `rootUri` itself while the folder is not open.
+ * A folder comes back under another URL when it is closed and opened again another way (with or
+ * without its trailing slash) or, for a remote one, with a corrected password or other options.
+ */
+export function openFolderUrl(rootUri: string): string {
+  const open = getAddedFolders();
+  if (!open.length) return rootUri;
+  // First the folder itself, as Acode lists it first: that listing is the one Acode keeps indexed.
+  const spelling = folderSpelling(rootUri);
+  for (const { url } of open) if (url === rootUri || folderSpelling(url) === spelling) return url;
+  // Then the same place with other connection details, the same account before another.
+  const id = folderId(rootUri);
+  const same = open.map((folder) => folder.url).filter((url) => folderId(url) === id);
+  const user = userOf(rootUri);
+  return same.find((url) => userOf(url) === user) ?? same[0] ?? rootUri;
+}
+
+const folderIds = new Map<string, string>();
+
+/** `workspaceId`, remembered: it is asked for every open folder on each file access. */
+function folderId(url: string): string {
+  let id = folderIds.get(url);
+  if (id === undefined) {
+    if (folderIds.size > 200) folderIds.clear();
+    id = workspaceId(url);
+    folderIds.set(url, id);
+  }
+  return id;
+}
+
+function userOf(url: string): string {
+  try {
+    return new URL(url).username;
+  } catch {
+    return "";
+  }
 }
 
 export function workspaceFromFolder(folder: Acode.Folder): WorkspaceInfo {

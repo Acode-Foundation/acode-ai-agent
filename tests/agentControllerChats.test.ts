@@ -345,6 +345,8 @@ test("an open chat stays usable when its folder is reopened under the other spel
   // Its session is the one it had: closing it could cut off an Undo or a run still going.
   expect(chats.opening.filter((id) => id === chat)).toHaveLength(1);
   expect(chats.closedOnceOpen).not.toContain(chat);
+  // It works in the folder as Acode has it open now.
+  expect(controller.state.workspace?.rootUri).toBe(homeProject("slash").url);
   // Going to the folder itself finds that chat; it does not start another.
   await controller.selectWorkspace(OTHER.url);
   await controller.selectWorkspace(homeProject("slash").url);

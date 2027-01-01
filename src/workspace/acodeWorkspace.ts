@@ -1,6 +1,6 @@
 import type { WorkspaceInfo } from "../core/types";
 import { PathSandbox, sameParentUri, workspaceId, workspaceRelativeFromIndex } from "./pathSandbox";
-import { folderSpelling, getAddedFolders } from "./sidebarFolders";
+import { openFolderUrl } from "./sidebarFolders";
 
 export { getAvailableWorkspaces } from "./sidebarFolders";
 
@@ -60,6 +60,10 @@ export type PathChange = {
   unsavedFiles: number;
 };
 
+function sandboxFor(rootUri: string): PathSandbox {
+  return new PathSandbox(rootUri, (root, path) => acode.joinUrl(root, path));
+}
+
 export class NotDirectoryError extends Error {
   readonly path: string;
 
@@ -71,32 +75,43 @@ export class NotDirectoryError extends Error {
 }
 
 export class AcodeWorkspace {
-  readonly info: WorkspaceInfo;
-  readonly sandbox: PathSandbox;
+  #info: WorkspaceInfo;
+  #sandbox: PathSandbox;
   #fileLocks = new Map<string, Promise<unknown>>();
 
   constructor(rootUri: string, name: string) {
     const scheme = /^([a-z][a-z\d+.-]*):/i.exec(rootUri)?.[1]?.toLowerCase() ?? "file";
-    this.info = {
+    this.#info = {
       id: workspaceId(rootUri),
       name,
       rootUri,
       scheme,
       remote: scheme === "ftp" || scheme === "sftp",
     };
-    this.sandbox = new PathSandbox(rootUri, (root, path) => acode.joinUrl(root, path));
+    this.#sandbox = sandboxFor(rootUri);
   }
 
   /**
-   * The root as Acode has the folder open now. Acode keeps its file index under that exact URL,
-   * and a folder closed and opened again another way can come back with or without its
-   * trailing slash while a chat is still working in it.
+   * The folder as Acode has it open now. A chat outlives its folder being closed, and the
+   * folder can come back under another URL: with or without its trailing slash, which is the
+   * URL Acode keeps its file index under, or with a corrected password for a remote folder.
+   * The workspace then works under that URL, and keeps it once the folder is closed again.
    */
-  get indexRoot(): string {
-    const root = this.info.rootUri;
-    const open = getAddedFolders().map((folder) => folder.url);
-    if (open.includes(root)) return root;
-    return open.find((url) => folderSpelling(url) === folderSpelling(root)) ?? root;
+  get info(): WorkspaceInfo {
+    this.#follow();
+    return this.#info;
+  }
+
+  get sandbox(): PathSandbox {
+    this.#follow();
+    return this.#sandbox;
+  }
+
+  #follow(): void {
+    const rootUri = openFolderUrl(this.#info.rootUri);
+    if (rootUri === this.#info.rootUri) return;
+    this.#info = { ...this.#info, rootUri };
+    this.#sandbox = sandboxFor(rootUri);
   }
 
   async readText(path: string): Promise<string> {
@@ -504,7 +519,7 @@ export class AcodeWorkspace {
   /** Number of indexed files under `path`, or `undefined` when the native index is unavailable. */
   async indexedFileCount(path = ""): Promise<number | undefined> {
     const index = nativeFileIndex();
-    const root = this.indexRoot;
+    const root = this.info.rootUri;
     if (!index?.supports(root)) return undefined;
     try {
       await index.whenReady([root]);
@@ -544,7 +559,7 @@ export class AcodeWorkspace {
 
   async #listIndexedChildren(parentUri: string, rescan = false): Promise<FileEntry[] | undefined> {
     const index = nativeFileIndex();
-    const root = this.indexRoot;
+    const root = this.info.rootUri;
     if (!index?.supports(root)) return undefined;
     if (rescan) await index.scan({ url: root, name: this.info.name }).catch(() => undefined);
     await index.whenReady([root]);
@@ -561,7 +576,7 @@ export class AcodeWorkspace {
     signal?: AbortSignal,
   ): Promise<WalkResult | undefined> {
     const index = nativeFileIndex();
-    const root = this.indexRoot;
+    const root = this.info.rootUri;
     if (!index?.supports(root)) return undefined;
     await index.whenReady([root]);
     let files = await queryIndexedFiles(index, root, false);

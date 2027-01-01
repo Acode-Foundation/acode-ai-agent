@@ -155,9 +155,15 @@ test("glob says what Acode's index leaves out", async () => {
   );
 });
 
-/** Acode with a file index, and `open` as the URLs of its open folders; records the roots asked for. */
-function indexedAcode(open: string[]) {
+/**
+ * Acode with a file index, and `open` as the URLs of its open folders. Records the roots the
+ * index is asked for and the URLs files are reached by. With `unscanned`, the index is empty
+ * until it is asked to scan.
+ */
+function indexedAcode(open: string[], unscanned = false) {
   const roots: string[] = [];
+  const uris: string[] = [];
+  let scanned = !unscanned;
   const asked = (root: string) => {
     roots.push(root);
     return true;
@@ -170,10 +176,13 @@ function indexedAcode(open: string[]) {
   const fileIndex = {
     supports: asked,
     whenReady: async (all: string[]) => void roots.push(...all),
-    scan: async (folder: { url: string }) => void roots.push(folder.url),
+    scan: async (folder: { url: string }) => {
+      roots.push(folder.url);
+      scanned = true;
+    },
     query: async (options: { roots: string[] }) => {
       roots.push(...options.roots);
-      return { entries, hasMore: false, cursor: null };
+      return { entries: scanned ? entries : [], hasMore: false, cursor: null };
     },
     search: (options: { roots: string[] }) => {
       roots.push(...options.roots);
@@ -186,11 +195,19 @@ function indexedAcode(open: string[]) {
   };
   const settings = { value: { fileBrowser: { showHiddenFiles: false }, excludeFolders: [] } };
   vi.stubGlobal("acode", {
-    joinUrl: (root: string, path: string) => `${root.replace(/\/+$/, "")}/${path}`,
-    // A folder Acode's own reader cannot list, so listing falls back to the index.
-    fsOperation: () => ({
-      lsDir: () => Promise.reject(new Error("entry.createReader is not a function")),
-    }),
+    joinUrl: (root: string, path: string) => {
+      const [base, options] = root.split("?");
+      return `${base!.replace(/\/+$/, "")}/${path}${options ? `?${options}` : ""}`;
+    },
+    fsOperation: (uri: string) => {
+      uris.push(uri);
+      return {
+        // A folder Acode's own reader cannot list, so listing falls back to the index.
+        lsDir: () => Promise.reject(new Error("entry.createReader is not a function")),
+        stat: async () => file,
+        readFile: async () => "text",
+      };
+    },
     require: (name: string) =>
       name === "fileIndex"
         ? fileIndex
@@ -200,8 +217,8 @@ function indexedAcode(open: string[]) {
             ? open.map((url) => ({ url, title: "project" }))
             : undefined,
   });
-  vi.stubGlobal("editorManager", { files: [] });
-  return roots;
+  vi.stubGlobal("editorManager", { files: [], getFile: () => undefined });
+  return { roots, uris };
 }
 
 test.each([
@@ -210,7 +227,7 @@ test.each([
 ])(
   "a chat's file search follows its folder when Acode reopens it %s a trailing slash",
   async (_spelling, open, chatRoot) => {
-    const roots = indexedAcode([open]);
+    const { roots } = indexedAcode([open]);
     // The chat was opened on the other spelling, which Acode no longer keeps an index for.
     const workspace = new AcodeWorkspace(chatRoot, "project");
 
@@ -225,28 +242,76 @@ test.each([
     expect(count).toBe(2);
     expect(listed.map((entry) => entry.path)).toEqual(["notes.txt"]);
     expect(new Set(roots)).toEqual(new Set([open]));
-    // Files are still read and written under the root the chat was opened on.
-    expect(workspace.sandbox.resolve("src/a.ts").uri).toBe(`${ROOT}/src/a.ts`);
+    expect(workspace.info.rootUri).toBe(open);
+    expect(workspace.info.id).toBe(new AcodeWorkspace(open, "project").info.id);
   },
 );
 
-test("the file index root is the chat's own folder unless Acode has it open another way", () => {
-  const options = "?mode=passive";
-  const site = (user: string, slash: string) => `ftp://${user}:pw@host:21/www${slash}${options}`;
+test("an index with nothing in it yet is scanned under the URL the folder is open at", async () => {
+  const { roots } = indexedAcode([`${ROOT}/`], true);
+  const workspace = new AcodeWorkspace(ROOT, "project");
+
+  const found = await tool(workspace, "glob", 10).execute("g", { pattern: "**/*.ts" });
+
+  expect(text(found).split("\n")[0]).toBe("src/a.ts");
+  expect(new Set(roots)).toEqual(new Set([`${ROOT}/`]));
+});
+
+test("a chat on a remote folder reaches files with the password the folder was reopened with", async () => {
+  const site = (password: string) => `ftp://alice:${password}@host:21/www?mode=passive`;
+  const { uris } = indexedAcode([site("old")]);
+  const workspace = new AcodeWorkspace(site("old"), "www");
+  const env = new WorkspaceExecutionEnv(workspace, null);
+  const id = workspace.info.id;
+  await workspace.readText("a.txt");
+  expect(new Set(uris)).toEqual(new Set(["ftp://alice:old@host:21/www/a.txt?mode=passive"]));
+
+  // The folder is closed and added again with the password corrected; the chat stays open.
+  uris.length = 0;
+  indexedAcode([]);
+  const reopened = indexedAcode([site("new")]);
+  await workspace.readText("a.txt");
+
+  expect(new Set(reopened.uris)).toEqual(
+    new Set(["ftp://alice:new@host:21/www/a.txt?mode=passive"]),
+  );
+  expect(workspace.info.rootUri).toBe(site("new"));
+  // It is the same folder to the chat list and to the queue of writes to one file.
+  expect(workspace.info.id).toBe(id);
+  expect(env.id).toBe(new WorkspaceExecutionEnv(new AcodeWorkspace(site("new"), "www"), null).id);
+  // Closed again, it keeps the details that worked last.
+  indexedAcode([]);
+  expect(workspace.info.rootUri).toBe(site("new"));
+});
+
+test("a workspace follows its own folder, and another account's only when its own is closed", () => {
+  const site = (user: string, slash = "", password = "pw") =>
+    `ftp://${user}:${password}@host:21/www${slash}?mode=passive`;
   const root = (chatRoot: string, open: string[]) => {
     indexedAcode(open);
-    return new AcodeWorkspace(chatRoot, "project").indexRoot;
+    return new AcodeWorkspace(chatRoot, "project").info.rootUri;
   };
 
-  // Not open at all, or open as the chat has it: its own spelling.
+  // Not open: as the chat was opened.
   expect(root(ROOT, [])).toBe(ROOT);
-  expect(root(ROOT, [`${ROOT}/`, ROOT])).toBe(ROOT);
-  expect(root(`${ROOT}/`, [ROOT, `${ROOT}/`])).toBe(`${ROOT}/`);
-  // Another folder is never taken for it: a sibling, a subfolder, another account's same path.
+  // Open under both spellings: the one Acode lists first, which is the one it keeps indexed.
+  expect(root(ROOT, [`${ROOT}/`, ROOT])).toBe(`${ROOT}/`);
+  expect(root(`${ROOT}/`, [ROOT, `${ROOT}/`])).toBe(ROOT);
+  expect(root(ROOT, [ROOT, `${ROOT}/`])).toBe(ROOT);
+  // A sibling or a subfolder is never taken for it.
   expect(root(ROOT, [`${ROOT}2/`, `${ROOT}/src/`])).toBe(ROOT);
-  expect(root(site("alice", ""), [site("bob", "/")])).toBe(site("alice", ""));
-  // A remote folder's slash sits before its options.
-  expect(root(site("alice", ""), [site("bob", "/"), site("alice", "/")])).toBe(site("alice", "/"));
+  // A remote folder's slash sits before its options; its own listing wins over another account's.
+  expect(root(site("alice"), [site("bob", "/"), site("alice", "/")])).toBe(site("alice", "/"));
+  expect(root(site("alice"), [site("bob"), site("alice")])).toBe(site("alice"));
+  expect(root(site("alice"), [site("alice", "", "new"), site("alice", "/")])).toBe(
+    site("alice", "/"),
+  );
+  // The same account with a new password, before another account on the same path.
+  expect(root(site("alice"), [site("bob"), site("alice", "/", "new")])).toBe(
+    site("alice", "/", "new"),
+  );
+  // Only another account has the path open: the chat is listed under that folder and works in it.
+  expect(root(site("alice"), [site("bob", "/")])).toBe(site("bob", "/"));
 });
 
 test("list_dir shows folders first with trailing slashes and hidden files", async () => {

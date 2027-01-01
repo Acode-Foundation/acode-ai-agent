@@ -716,7 +716,7 @@ async function grepViaFileIndex(
   const { path, limit, signal } = search;
   try {
     const index = acode.require("fileIndex") as Acode.FileIndex | undefined;
-    const root = workspace.indexRoot;
+    const root = workspace.info.rootUri;
     if (!index || typeof index.search !== "function" || !index.supports(root)) return undefined;
     throwIfAborted(signal);
     const hits: string[] = [];
