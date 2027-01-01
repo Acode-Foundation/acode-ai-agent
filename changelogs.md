@@ -1,3 +1,15 @@
+# 0.7.1
+
+- Fixed: chats greyed out or missing after an app update on iOS, or after reopening a folder on Android.
+- Fixed: empty "New chat" sessions piling up. Unused ones are removed.
+- Fixed: deleted chats coming back as "New chat".
+- Fixed: startup opens the chat that was open last.
+- Fixed: a slow or unreachable server no longer blocks other chats.
+- Fixed: deleting a chat with a stuck tool call.
+- Fixed: chats on a shared FTP/SFTP server stay on their own account.
+- Fixed: remote files and open tabs follow a changed folder password.
+- Fixed: approvals and questions hidden after the only open folder was closed and reopened.
+
 # 0.7.0
 
 - Changed: Pi 1.8.0.
