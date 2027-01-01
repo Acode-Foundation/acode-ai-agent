@@ -48,7 +48,15 @@ export class PathSandbox {
           return this.#safeNormalize(candidate.slice(prefix.length));
       }
     }
-    return undefined;
+    // A tab opened before the folder's password was corrected is still a file of this folder.
+    const accountRoot = accountUri(this.rootUri);
+    const accountFile = accountRoot && accountUri(uri);
+    if (!accountRoot || !accountFile) return undefined;
+    const base = trimSlash(accountRoot);
+    if (trimSlash(accountFile) === base) return "";
+    return accountFile.startsWith(`${base}/`)
+      ? this.#safeNormalize(accountFile.slice(base.length + 1))
+      : undefined;
   }
 
   #safeNormalize(value: string): string | undefined {
@@ -60,14 +68,38 @@ export class PathSandbox {
   }
 }
 
+/**
+ * Id of a workspace folder. Acode opens one folder with or without a trailing slash depending
+ * on the way in (its file browser adds one; "Open recent", the terminal and this plugin's own
+ * projects have none), so the slash is not part of the identity.
+ */
 export function workspaceId(rootUri: string): string {
-  let hash = 0xcbf29ce484222325n;
-  const safeRoot = stripCredentials(rootUri);
-  for (let index = 0; index < safeRoot.length; index += 1) {
-    hash ^= BigInt(safeRoot.charCodeAt(index));
-    hash = BigInt.asUintN(64, hash * 0x100000001b3n);
+  return hash(stripCredentials(rootUri).replace(/\/+$/, ""));
+}
+
+/** The id 0.7.0 and earlier filed a folder's chats under: its URI exactly as Acode spelled it. */
+export function legacyWorkspaceId(rootUri: string): string {
+  return hash(stripCredentials(rootUri));
+}
+
+/** FNV-1a, 64 bit. */
+function hash(text: string): string {
+  let value = 0xcbf29ce484222325n;
+  for (let index = 0; index < text.length; index += 1) {
+    value ^= BigInt(text.charCodeAt(index));
+    value = BigInt.asUintN(64, value * 0x100000001b3n);
   }
-  return hash.toString(36).padStart(13, "0");
+  return value.toString(36).padStart(13, "0");
+}
+
+/**
+ * One spelling for a folder's root URI, so two saved at different times can be compared: no
+ * credentials, no trailing slash, and iOS's `/private/var` alias folded into `/var`.
+ */
+export function rootKey(rootUri: string): string {
+  return storedRoot(rootUri)
+    .replace(/\/+$/, "")
+    .replace(/^file:\/\/\/private\/var\//, "file:///var/");
 }
 
 /** Turn a native file-index record into a workspace-relative POSIX path. */
@@ -118,6 +150,29 @@ export function stripCredentials(uri: string): string {
   } catch {
     return uri.replace(/([?&](?:password|passphrase|keyFile)=[^&]*)/gi, "");
   }
+}
+
+/**
+ * A remote URL as the account and place it names, without the password and connection options
+ * it is reached with. Undefined for any other URL, where the whole URL is the place. Names are
+ * left as they are: Acode does not encode them, so "a b" and "a%20b" are two files.
+ */
+export function accountUri(uri: string): string | undefined {
+  const [place = ""] = uri.split("?", 1);
+  const parts = /^(s?ftp):\/\/(?:([^:@/]*)(?::[^/]*)?@)?([^/]*)(.*)$/i.exec(place);
+  if (!parts) return undefined;
+  const [, scheme = "", user = "", host = "", path = ""] = parts;
+  const protocol = scheme.toLowerCase();
+  const server = host.toLowerCase().replace(protocol === "ftp" ? /:21$/ : /:22$/, "");
+  return `${protocol}://${user}@${server}${path}`;
+}
+
+/**
+ * A folder's root URI as it may be saved. `stripCredentials` leaves the login in a URL it cannot
+ * parse, and ids are hashes of what it returns, so the rest is taken out here and not there.
+ */
+export function storedRoot(rootUri: string): string {
+  return stripCredentials(rootUri).replace(/^([a-z][a-z\d+.-]*:\/\/)[^/?#]*@/i, "$1");
 }
 
 type SafDocument = {

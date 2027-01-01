@@ -56,6 +56,7 @@ import { draftFromParts, promptTextFromDraft, type ComposerDraft } from "./compo
 import { parseSlashCommand } from "../core/slashCommands";
 import { showToast } from "../platform/toast";
 import { useProviderCredential } from "./useProviderCredential";
+import { openFolderUrl } from "../workspace/sidebarFolders";
 import { CHATGPT_USAGE_URL, type ChatGPTRegistration } from "../providers/chatgptOAuth";
 import { AgentIcon } from "./AgentIcon";
 import { useSponsor } from "./useSponsor";
@@ -837,7 +838,7 @@ export function App({ controller, isTabActive, onActiveChatChange, inbox }: Prop
   );
 }
 
-function ChatSheet({
+export function ChatSheet({
   controller,
   state,
   onClose,
@@ -850,16 +851,18 @@ function ChatSheet({
 }) {
   const workspaces = controller.workspaces;
   const [confirmId, setConfirmId] = useState<string | null>(null);
-  const [filter, setFilter] = useState<string>(state.workspace?.id ?? "all");
+  /** Root URI the chosen folder had when it was chosen, or "all". */
+  const [chosen, setFilter] = useState<string>(state.workspace?.rootUri ?? "all");
+  // Acode may have reopened the folder under another URL since. While it is closed all folders
+  // are shown, and the choice is kept: a new password means removing the folder and adding it.
+  const chosenRoot = openFolderUrl(chosen);
+  const shown = workspaces.find((workspace) => workspace.rootUri === chosenRoot);
+  const filter = shown?.rootUri ?? "all";
+  const filterId = shown?.id;
   const showFilter = workspaces.length > 0;
-  useEffect(() => {
-    if (filter !== "all" && !workspaces.some((workspace) => workspace.id === filter))
-      setFilter("all");
-  }, [filter, workspaces]);
   const chats = useMemo(
-    () =>
-      filter === "all" ? state.chats : state.chats.filter((chat) => chat.workspaceId === filter),
-    [state.chats, filter],
+    () => (filterId ? state.chats.filter((chat) => chat.workspaceId === filterId) : state.chats),
+    [state.chats, filterId],
   );
   const groups = useMemo(() => groupChatsByRecency(chats), [chats]);
   const fail = (error: unknown) => onError(error instanceof Error ? error.message : String(error));
@@ -868,12 +871,10 @@ function ChatSheet({
     setFilter(next);
   };
   const startNew = (close: () => void) => {
-    const create = () => controller.newConversation().then(close).catch(fail);
-    if (filter !== "all" && filter !== state.workspace?.id) {
-      void controller.selectWorkspace(filter).then(create).catch(fail);
-      return;
-    }
-    void create();
+    void controller
+      .newConversation(filter === "all" ? undefined : filter)
+      .then(close)
+      .catch(fail);
   };
   return (
     <Sheet class="chats" onClose={onClose}>
@@ -987,27 +988,28 @@ function ProjectFilter({
 }: {
   workspaces: WorkspaceInfo[];
   value: string;
-  onChange: (id: string) => void;
+  onChange: (rootUri: string) => void;
 }) {
-  const label =
-    value === "all"
-      ? "All folders"
-      : (workspaces.find((workspace) => workspace.id === value)?.name ?? "Folder");
+  // By position: accounts on one server share an id, and a URI can hold a password.
+  const index = workspaces.findIndex((workspace) => workspace.rootUri === value);
+  const selected = index < 0 ? "all" : String(index);
+  const pick = (picked: string) => onChange(workspaces[Number(picked)]?.rootUri ?? "all");
+  const label = value === "all" ? "All folders" : (workspaces[index]?.name ?? "Folder");
   const native = typeof acode?.select !== "function";
   const open = () => {
     void pickAcodeSelect(
       "Folder",
       [
         { value: "all", text: "All folders", icon: "folder-outline" },
-        ...workspaces.map((workspace) => ({
-          value: workspace.id,
+        ...workspaces.map((workspace, position) => ({
+          value: String(position),
           text: workspace.name,
           icon: "folder",
         })),
       ],
-      value,
+      selected,
     ).then((picked) => {
-      if (picked) onChange(picked);
+      if (picked) pick(picked);
     });
   };
   if (native) {
@@ -1015,13 +1017,13 @@ function ProjectFilter({
       <label class="project-select">
         <Folder size={14} strokeWidth={2} aria-hidden="true" />
         <select
-          value={value}
+          value={selected}
           aria-label="Filter sessions by folder"
-          onChange={(event) => onChange(event.currentTarget.value)}
+          onChange={(event) => pick(event.currentTarget.value)}
         >
           <option value="all">All folders</option>
-          {workspaces.map((workspace) => (
-            <option value={workspace.id} key={workspace.id}>
+          {workspaces.map((workspace, position) => (
+            <option value={String(position)} key={workspace.rootUri}>
               {workspace.name}
             </option>
           ))}

@@ -101,10 +101,11 @@ async function searchIndexedFiles(
 ): Promise<MentionFile[]> {
   try {
     const index = acode.require("fileIndex") as Acode.FileIndex | undefined;
-    if (!index?.supports(workspace.info.rootUri)) return [];
-    await index.whenReady([workspace.info.rootUri]).catch(() => undefined);
+    const root = workspace.info.rootUri;
+    if (!index?.supports(root)) return [];
+    await index.whenReady([root]).catch(() => undefined);
     const result = await index.query({
-      roots: [workspace.info.rootUri],
+      roots: [root],
       text: query.trim() || undefined,
       includeDirectories: false,
       limit: Math.min(200, Math.max(limit * 4, 40)),

@@ -37,7 +37,8 @@ export class WorkspaceExecutionEnv implements ExecutionEnv {
   /** `shell`: detected from the workspace when omitted; `null` for none. */
   constructor(workspace: AcodeWorkspace, shell?: Shell | null) {
     this.workspace = workspace;
-    this.id = `acode:${workspace.info?.rootUri ?? ""}`;
+    // Pi queues writes to one file by this id: one id for the folder, however its URL is spelled.
+    this.id = `acode:${workspace.info?.id ?? ""}`;
     this.shell =
       shell === null ? undefined : (shell ?? createTerminalShell(workspace.info.rootUri));
   }

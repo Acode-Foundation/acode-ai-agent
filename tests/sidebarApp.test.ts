@@ -135,3 +135,51 @@ test("sidebar handles session actions and a canceled or repeated project prompt"
   await act(async () => answerDelete(true));
   await vi.waitFor(() => expect(actions.onDeleteSession).toHaveBeenCalledExactlyOnceWith("older"));
 });
+
+test("two accounts on one server each start a session in their own folder", async () => {
+  const site = (user: string) => ({
+    id: "shared",
+    name: user,
+    rootUri: `ftp://${user}:secret@host:21/site`,
+    scheme: "ftp",
+    remote: true,
+  });
+  const select = vi.fn(async () => "1");
+  vi.stubGlobal("acode", { select, require: () => undefined });
+  const root = document.body.appendChild(document.createElement("div"));
+  onTestFinished(() => {
+    act(() => render(null, root));
+    root.remove();
+    vi.unstubAllGlobals();
+  });
+  const controller = {
+    state: { chats, workspace: site("alice") },
+    workspaces: [site("alice"), site("bob")],
+    changes: new Signal(),
+  } as unknown as AgentController;
+  const onNewSession = vi.fn(async () => undefined);
+  const actions = {
+    onCreateProject: vi.fn(),
+    onOpenSessionInNewTab: vi.fn(),
+    onDeleteSession: vi.fn(),
+    onOpenSession: vi.fn(),
+    onOpenAgent: vi.fn(),
+    onNewSession,
+  };
+  act(() => render(h(SidebarApp, { controller, ...actions }), root));
+  const click = (selector: string) =>
+    act(async () => {
+      root.querySelector<HTMLButtonElement>(selector)!.click();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+  await click(".as-section-toggle");
+  expect(root.querySelectorAll(".as-project.active")).toHaveLength(1);
+  await click('[aria-label="Start session in bob"]');
+  expect(onNewSession).toHaveBeenLastCalledWith(site("bob").rootUri);
+
+  await click('[aria-label="New session"]');
+  expect(select).toHaveBeenCalledOnce();
+  expect(JSON.stringify(select.mock.calls)).not.toContain("secret");
+  expect(onNewSession).toHaveBeenCalledTimes(2);
+  expect(onNewSession).toHaveBeenLastCalledWith(site("bob").rootUri);
+});

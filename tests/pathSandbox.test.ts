@@ -1,7 +1,10 @@
 import { expect, test } from "vitest";
 import {
+  legacyWorkspaceId,
   PathSandbox,
+  rootKey,
   sameParentUri,
+  storedRoot,
   stripCredentials,
   workspaceId,
   workspaceRelativeFromIndex,
@@ -319,6 +322,15 @@ test("does not mix Acode ftp, sftp profile, file, and SAF workspaces", () => {
   ).toBe(false);
 });
 
+test("a folder root is saved without its login even when the URL cannot be parsed", () => {
+  expect(storedRoot("sftp://alice:secret@my host:22/www/@scope")).toBe(
+    "sftp://my host:22/www/@scope",
+  );
+  expect(storedRoot("file:///storage/emulated/0/@scope/app")).toBe(
+    "file:///storage/emulated/0/@scope/app",
+  );
+});
+
 test("strips credentials from Acode FTP and legacy SFTP URLs", () => {
   const ftp = "ftp://alice:secret@ftp.example.com:21/www?mode=passive&security=ftp";
   const legacySftp =
@@ -377,4 +389,68 @@ test("maps Termux SAF whether the folder was opened as a tree or as tree::docId"
   expect(
     asTree.relative(`${tree}::/data/data/com.termux/files/home/other/src/main.ts`),
   ).toBeUndefined();
+});
+
+test("a folder has one id with or without a trailing slash", () => {
+  const home = "file:///data/user/0/com.foxdebug.acode/files/public/quiet-forge-19";
+  expect(workspaceId(`${home}/`)).toBe(workspaceId(home));
+  expect(workspaceId("sftp://me:secret@example.com/srv/app/")).toBe(
+    workspaceId("sftp://example.com/srv/app"),
+  );
+  // Acode puts a remote folder's options after the slash.
+  expect(workspaceId("ftp://alice:secret@ftp.example.com:21/www/?mode=passive")).toBe(
+    workspaceId("ftp://alice:secret@ftp.example.com:21/www?mode=passive"),
+  );
+  expect(workspaceId(`${home}-2`)).not.toBe(workspaceId(home));
+  // A folder's subfolder is another workspace.
+  expect(workspaceId(`${home}/src`)).not.toBe(workspaceId(home));
+});
+
+test("the id 0.7.0 gave a folder is still computable, slash and all", () => {
+  const home = "file:///data/user/0/com.foxdebug.acode/files/public/quiet-forge-19";
+  // Without a slash nothing changed, so those chats need no re-linking.
+  expect(legacyWorkspaceId(home)).toBe(workspaceId(home));
+  expect(legacyWorkspaceId(home)).toBe("3iu93noec0mv7");
+  expect(legacyWorkspaceId(`${home}/`)).not.toBe(workspaceId(home));
+  expect(legacyWorkspaceId("sftp://me:secret@example.com/srv/app")).toBe(
+    legacyWorkspaceId("sftp://example.com/srv/app"),
+  );
+});
+
+test("one folder has one root key however its URI was spelled", () => {
+  const root = "file:///var/mobile/Containers/Data/Application/0A1B2C3D/Library/NoCloud/public/app";
+  expect(rootKey(`${root}/`)).toBe(root);
+  expect(rootKey(root.replace("file:///var/", "file:///private/var/"))).toBe(root);
+  expect(rootKey("sftp://me:secret@example.com/srv/app/")).toBe("sftp://example.com/srv/app");
+  expect(rootKey("content://com.termux.documents/tree/app")).toBe(
+    "content://com.termux.documents/tree/app",
+  );
+});
+
+test("different folders keep different root keys", () => {
+  const inContainer = (uuid: string) =>
+    `file:///var/mobile/Containers/Data/Application/${uuid}/Documents/app`;
+  // Two apps' containers hold different folders; only the host knows which moved.
+  expect(rootKey(inContainer("0A1B2C3D-0000-4000-8000-00000000000A"))).not.toBe(
+    rootKey(inContainer("9F8E7D6C-1111-4222-9333-44444444444B")),
+  );
+  expect(rootKey("file:///a/app")).not.toBe(rootKey("file:///b/app"));
+  expect(rootKey("file:///a/app")).not.toBe(rootKey("file:///a/api"));
+});
+
+test("a remote file is placed by account and path, whatever password it was opened with", () => {
+  const sandbox = new PathSandbox("ftp://alice:new@host:21/www/?mode=active", join);
+  expect(sandbox.relative("ftp://alice:old@host:21/www/src/a b.ts?mode=passive")).toBe(
+    "src/a b.ts",
+  );
+  expect(sandbox.relative("ftp://alice:old@host/www")).toBe("");
+  // A password may hold anything, an unencoded "@" or ":" included.
+  expect(sandbox.relative("ftp://alice:p@s:s@host:21/www/a.ts")).toBe("a.ts");
+  // Another account, server, or a folder that only starts alike is somewhere else.
+  expect(sandbox.relative("ftp://bob:new@host:21/www/a.ts")).toBeUndefined();
+  expect(sandbox.relative("ftp://alice:new@other:21/www/a.ts")).toBeUndefined();
+  expect(sandbox.relative("sftp://alice:new@host:21/www/a.ts")).toBeUndefined();
+  expect(sandbox.relative("ftp://alice:old@host:21/www-old/a.ts")).toBeUndefined();
+  expect(sandbox.relative("ftp://alice:old@host:21/www/../secret")).toBeUndefined();
+  expect(new PathSandbox("file:///www", join).relative("ftp://host/www/a.ts")).toBeUndefined();
 });

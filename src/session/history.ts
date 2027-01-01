@@ -15,6 +15,7 @@ import {
   type Storage,
 } from "@earendil-works/pi-durable";
 import type { SessionTreeItem, TranscriptMessage } from "../core/types";
+import { parseTaskStore, TASKS_DOC_KIND } from "../tasks/taskList";
 import { messagePlainText } from "./sessionText";
 
 const SUMMARY_PREFIX =
@@ -93,6 +94,45 @@ export async function stoppedPrompts(storage: Storage, context: Context): Promis
     cursor = page.next;
   } while (cursor);
   return stopped;
+}
+
+/**
+ * Whether a chat's storage holds nothing the user made: no message in any branch, no prompt
+ * submitted or run started, and no task on its list. An unused chat still has its root
+ * conversation and the model picked for it.
+ */
+export async function storageIsBlank(storage: Storage, context: Context): Promise<boolean> {
+  if ((await storage.scanSubmissions({}, 1, undefined, context)).items.length) return false;
+  if ((await storage.scanTasks({}, 1, undefined, context)).items.length) return false;
+  let cursor: Parameters<Storage["scanConversations"]>[2];
+  do {
+    const page = await storage.scanConversations({}, PAGE, cursor, context);
+    for (const conversation of page.items) {
+      const entries = await storage.scanEntries(
+        { conversationId: conversation.id },
+        1,
+        undefined,
+        context,
+      );
+      if (entries.items.length) return false;
+      const lists = await storage.scanDocuments(
+        {
+          scope: { kind: "conversation", conversationId: conversation.id },
+          at: "current",
+          kind: TASKS_DOC_KIND,
+        },
+        PAGE,
+        undefined,
+        context,
+      );
+      for (const record of lists.items) {
+        const stored = await storage.document(record.id, "current", context);
+        if (parseTaskStore(stored?.value.store ?? undefined).tasks.length) return false;
+      }
+    }
+    cursor = page.next;
+  } while (cursor);
+  return true;
 }
 
 /** Every visible entry of a conversation, oldest first, including those inherited from forks. */

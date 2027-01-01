@@ -95,10 +95,23 @@ function workspaceReader(workspace: AcodeWorkspace): ResourceReader {
   return { list: (path) => workspace.list(path), readText: (path) => workspace.readText(path) };
 }
 
+/** Some Acode file providers never settle a call; a skill folder must not hold a chat closed. */
+const URI_READ_TIMEOUT_MS = 30_000;
+
+function bounded<T>(read: Promise<T>, path: string): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(
+      () => reject(new Error(`Reading ${path} timed out.`)),
+      URI_READ_TIMEOUT_MS,
+    );
+    read.then(resolve, reject).finally(() => clearTimeout(timer));
+  });
+}
+
 function uriReader(): ResourceReader {
   return {
     async list(path) {
-      const entries = await acode.fsOperation(path).lsDir();
+      const entries = await bounded(acode.fsOperation(path).lsDir(), path);
       return entries.map((entry) => ({
         path: entry.url || acode.joinUrl(path, entry.name),
         name: entry.name,
@@ -106,7 +119,7 @@ function uriReader(): ResourceReader {
         isDirectory: entry.isDirectory,
       }));
     },
-    readText: (path) => acode.fsOperation(path).readFile("utf-8"),
+    readText: (path) => bounded(acode.fsOperation(path).readFile("utf-8"), path),
   };
 }
 

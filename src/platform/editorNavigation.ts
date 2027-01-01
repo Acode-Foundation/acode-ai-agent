@@ -1,4 +1,5 @@
 import type { WorkspaceInfo } from "../core/types";
+import { openTab } from "../workspace/openTab";
 import { PathSandbox } from "../workspace/pathSandbox";
 
 /** Open a workspace-relative path in Acode's editor. Host integration is best-effort. */
@@ -6,7 +7,7 @@ export function openWorkspaceFile(path: string, workspace?: WorkspaceInfo): bool
   const uri = resolveWorkspaceUri(path, workspace);
   if (!uri || typeof acode === "undefined") return false;
   try {
-    const existing = window.editorManager?.getFile(uri, "uri");
+    const existing = openTab(uri);
     if (existing) {
       existing.makeActive();
       return true;

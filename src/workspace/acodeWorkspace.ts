@@ -1,5 +1,7 @@
 import type { WorkspaceInfo } from "../core/types";
 import { PathSandbox, sameParentUri, workspaceId, workspaceRelativeFromIndex } from "./pathSandbox";
+import { openTab } from "./openTab";
+import { openFolderUrl } from "./sidebarFolders";
 
 export { getAvailableWorkspaces } from "./sidebarFolders";
 
@@ -59,6 +61,10 @@ export type PathChange = {
   unsavedFiles: number;
 };
 
+function sandboxFor(rootUri: string): PathSandbox {
+  return new PathSandbox(rootUri, (root, path) => acode.joinUrl(root, path));
+}
+
 export class NotDirectoryError extends Error {
   readonly path: string;
 
@@ -70,25 +76,48 @@ export class NotDirectoryError extends Error {
 }
 
 export class AcodeWorkspace {
-  readonly info: WorkspaceInfo;
-  readonly sandbox: PathSandbox;
+  #info: WorkspaceInfo;
+  #sandbox: PathSandbox;
   #fileLocks = new Map<string, Promise<unknown>>();
 
   constructor(rootUri: string, name: string) {
     const scheme = /^([a-z][a-z\d+.-]*):/i.exec(rootUri)?.[1]?.toLowerCase() ?? "file";
-    this.info = {
+    this.#info = {
       id: workspaceId(rootUri),
       name,
       rootUri,
       scheme,
       remote: scheme === "ftp" || scheme === "sftp",
     };
-    this.sandbox = new PathSandbox(rootUri, (root, path) => acode.joinUrl(root, path));
+    this.#sandbox = sandboxFor(rootUri);
+  }
+
+  /**
+   * The folder as Acode has it open now. A chat outlives its folder being closed, and the
+   * folder can come back under another URL: with or without its trailing slash, which is the
+   * URL Acode keeps its file index under, or with a corrected password for a remote folder.
+   * The workspace then works under that URL, and keeps it once the folder is closed again.
+   */
+  get info(): WorkspaceInfo {
+    this.#follow();
+    return this.#info;
+  }
+
+  get sandbox(): PathSandbox {
+    this.#follow();
+    return this.#sandbox;
+  }
+
+  #follow(): void {
+    const rootUri = openFolderUrl(this.#info.rootUri);
+    if (rootUri === this.#info.rootUri) return;
+    this.#info = { ...this.#info, rootUri };
+    this.#sandbox = sandboxFor(rootUri);
   }
 
   async readText(path: string): Promise<string> {
     const { uri } = this.sandbox.resolve(path);
-    const openFile = editorManager.getFile(uri, "uri");
+    const openFile = openTab(uri);
     if (openFile?.loaded) return openFile.session.getValue();
     return this.#readFile(path, (fs) => fs.readFile("utf-8"));
   }
@@ -110,7 +139,7 @@ export class AcodeWorkspace {
     const { relativePath, uri } = this.sandbox.resolve(path);
     if (!relativePath) throw new Error("A file path is required.");
     return this.#serialize(uri, async () => {
-      const openFile = editorManager.getFile(uri, "uri");
+      const openFile = openTab(uri);
       if (openFile?.loaded) {
         if (openFile.readOnly) throw new Error(`${relativePath} is read-only.`);
         if (editorManager.activeFile?.id === openFile.id) {
@@ -323,7 +352,7 @@ export class AcodeWorkspace {
   /** Current contents for a copy: the editor buffer when the file is open, else disk bytes. */
   async #snapshot(path: string): Promise<string | ArrayBuffer> {
     const { uri } = this.sandbox.resolve(path);
-    const openFile = editorManager.getFile(uri, "uri");
+    const openFile = openTab(uri);
     if (openFile?.loaded) return openFile.session.getValue();
     return acode.fsOperation(uri).readFile();
   }
@@ -491,10 +520,11 @@ export class AcodeWorkspace {
   /** Number of indexed files under `path`, or `undefined` when the native index is unavailable. */
   async indexedFileCount(path = ""): Promise<number | undefined> {
     const index = nativeFileIndex();
-    if (!index?.supports(this.info.rootUri)) return undefined;
+    const root = this.info.rootUri;
+    if (!index?.supports(root)) return undefined;
     try {
-      await index.whenReady([this.info.rootUri]);
-      const { entries } = await queryIndexedFiles(index, this.info.rootUri, false);
+      await index.whenReady([root]);
+      const { entries } = await queryIndexedFiles(index, root, false);
       return entries.filter((item) => {
         const entry = this.#fromIndex(item);
         return entry.isFile && inScope(entry.path, path) && !isIgnored(entry.path, path);
@@ -530,11 +560,11 @@ export class AcodeWorkspace {
 
   async #listIndexedChildren(parentUri: string, rescan = false): Promise<FileEntry[] | undefined> {
     const index = nativeFileIndex();
-    if (!index?.supports(this.info.rootUri)) return undefined;
-    if (rescan)
-      await index.scan({ url: this.info.rootUri, name: this.info.name }).catch(() => undefined);
-    await index.whenReady([this.info.rootUri]);
-    const { entries } = await queryIndexedFiles(index, this.info.rootUri, true);
+    const root = this.info.rootUri;
+    if (!index?.supports(root)) return undefined;
+    if (rescan) await index.scan({ url: root, name: this.info.name }).catch(() => undefined);
+    await index.whenReady([root]);
+    const { entries } = await queryIndexedFiles(index, root, true);
     if (!entries.length && !rescan) return this.#listIndexedChildren(parentUri, true);
     return entries
       .filter((entry) => sameParentUri(entry.parentUrl || entry.parent, parentUri))
@@ -547,13 +577,14 @@ export class AcodeWorkspace {
     signal?: AbortSignal,
   ): Promise<WalkResult | undefined> {
     const index = nativeFileIndex();
-    if (!index?.supports(this.info.rootUri)) return undefined;
-    await index.whenReady([this.info.rootUri]);
-    let files = await queryIndexedFiles(index, this.info.rootUri, false);
+    const root = this.info.rootUri;
+    if (!index?.supports(root)) return undefined;
+    await index.whenReady([root]);
+    let files = await queryIndexedFiles(index, root, false);
     if (!files.entries.length) {
-      await index.scan({ url: this.info.rootUri, name: this.info.name }).catch(() => undefined);
-      await index.whenReady([this.info.rootUri]);
-      files = await queryIndexedFiles(index, this.info.rootUri, false);
+      await index.scan({ url: root, name: this.info.name }).catch(() => undefined);
+      await index.whenReady([root]);
+      files = await queryIndexedFiles(index, root, false);
     }
     let matched = 0;
     for (const item of files.entries) {

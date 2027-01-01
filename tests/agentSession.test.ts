@@ -17,7 +17,7 @@ import { openAgentDatabase } from "../src/platform/idbFileSystem";
 import type { ProviderRegistry } from "../src/providers/providerRegistry";
 import { AgentSession, type AgentSessionSnapshot } from "../src/session/agentSession";
 import { ChatStore, type ChatMeta } from "../src/session/chatStore";
-import { fromPiSessionJsonl } from "../src/session/history";
+import { fromPiSessionJsonl, storageIsBlank } from "../src/session/history";
 import { createSessionTools } from "../src/session/sessionTools";
 import { createCodemodeTool } from "../src/codemode/createCodemodeTool";
 import type { AcodeWorkspace } from "../src/workspace/acodeWorkspace";
@@ -130,7 +130,7 @@ function environment() {
     createdAt: 1,
     updatedAt: 1,
   });
-  return { store, faux, settings, files, workspace, open, newMeta };
+  return { store, faux, settings, files, workspace, providers, extensions, open, newMeta };
 }
 
 function settle(session: AgentSession, done: (snapshot: AgentSessionSnapshot) => boolean) {
@@ -172,6 +172,231 @@ test("runs a prompt through Pi and reopens the chat from IndexedDB", async () =>
     "assistant",
   ]);
   expect(reopened.session.snapshot.recovery).toBeUndefined();
+});
+
+test("a chat is blank until something happens in it", async () => {
+  const env = environment();
+  const blank = (id: string) =>
+    env.store.readStorage(id, (storage) => storageIsBlank(storage, BACKGROUND_CONTEXT));
+
+  await env.store.save(env.newMeta("never-opened"));
+  expect(await blank("never-opened")).toBe(true);
+
+  await env.store.save(env.newMeta("opened"));
+  const opened = await env.open(env.store.get("opened")!);
+  expect(opened.session.blank).toBe(true);
+  expect(await blank("opened")).toBe(true);
+  await opened.session.dispose();
+  expect(await blank("opened")).toBe(true);
+
+  await env.store.save(env.newMeta("tasks"));
+  const tasks = await env.open(env.store.get("tasks")!);
+  tasks.session.addTask("Ship the fix");
+  expect(tasks.session.blank).toBe(false);
+  await tasks.session.dispose();
+  expect(await blank("tasks")).toBe(false);
+
+  // A prompt of only an image leaves the title as it was, but the chat is not blank.
+  await env.store.save(env.newMeta("image"));
+  const image = await env.open(env.store.get("image")!);
+  env.faux.setResponses([fauxAssistantMessage("A cat.")]);
+  await image.session.prompt("", "steer", [
+    { type: "image", data: "iVBORw0KGgo=", mimeType: "image/png" },
+  ]);
+  expect(image.session.blank).toBe(false);
+  await settle(image.session, idle);
+  expect(env.store.get("image")?.title).toBe("New chat");
+  expect(image.session.blank).toBe(false);
+  await image.session.dispose();
+  expect(await blank("image")).toBe(false);
+});
+
+test("a session closed for deletion does not save its chat back", async () => {
+  const env = environment();
+  const meta = env.newMeta("chat-gone");
+  await env.store.save(meta);
+  const { session } = await env.open(meta);
+  await session.dispose();
+  await env.store.remove("chat-gone");
+  await session.rename("Back from the dead").catch(() => undefined);
+  await session.applyModel({ providerId: "faux", modelId: "faux-b", thinkingLevel: "off" });
+  expect(env.store.get("chat-gone")).toBeUndefined();
+});
+
+// The plugin can shut down while a chat is still opening. Whatever the chat opens must be
+// closed again, and it must not go on to resume the chat's work.
+test.each(["opening its storage", "opening the harness"] as const)(
+  "a chat closed while %s opens nothing more and leaves nothing open",
+  async (step) => {
+    const env = environment();
+    const meta = env.newMeta("chat-closing");
+    await env.store.save(meta);
+    let reached = () => {};
+    const waiting = new Promise<void>((resolve) => (reached = resolve));
+    let release = () => {};
+    const held = new Promise<void>((resolve) => (release = resolve));
+    const hold = async () => {
+      reached();
+      await held;
+    };
+    const opened: Array<{ closed?: boolean }> = [];
+    const openStorage = env.store.openStorage.bind(env.store);
+    vi.spyOn(env.store, "openStorage").mockImplementation(async (id) => {
+      const storage = await openStorage(id);
+      opened.push(storage as { closed?: boolean });
+      if (step === "opening its storage") await hold();
+      return storage;
+    });
+    const openHarness = Harness.open.bind(Harness);
+    const harnesses: Array<Awaited<ReturnType<typeof Harness.open>>> = [];
+    const harnessOpen = vi.spyOn(Harness, "open").mockImplementation(async (...args) => {
+      const harness = await openHarness(...args);
+      harnesses.push(harness);
+      if (step === "opening the harness") await hold();
+      return harness;
+    });
+    cleanups.push(async () => harnessOpen.mockRestore());
+    const session = new AgentSession({
+      meta,
+      workspace: env.workspace,
+      providers: env.providers,
+      extensions: env.extensions,
+      settings: () => env.settings,
+      store: env.store,
+      mutationGate: new MutationGate(),
+    });
+    const opening = session.initialize();
+    const failed = opening.then(
+      () => undefined,
+      (error: Error) => error,
+    );
+    await waiting;
+    await session.dispose();
+    // Storage the open in flight is still using is not pulled from under it.
+    expect(opened.some((storage) => storage.closed)).toBe(false);
+    release();
+    expect((await failed)?.message).toContain("closed while it was opening");
+    // Nothing is opened after the close.
+    if (step !== "opening the harness") expect(harnessOpen).not.toHaveBeenCalled();
+    // What had opened is closed, and the store no longer counts the chat as open.
+    expect(opened.every((storage) => storage.closed === true)).toBe(true);
+    expect(await env.store.readStorage("chat-closing", async (_storage, open) => open)).toBe(false);
+    // A harness that did open was closed without being set to work.
+    expect(harnesses).toHaveLength(step === "opening the harness" ? 1 : 0);
+    for (const harness of harnesses)
+      await expect(harness.inspect(BACKGROUND_CONTEXT)).rejects.toThrow();
+    expect(session.blank).toBe(false);
+  },
+);
+
+/** Makes reading the workspace's skills wait, as an unreachable server does. */
+function slowWorkspace(workspace: AcodeWorkspace): () => void {
+  let release = () => {};
+  const held = new Promise<void>((resolve) => (release = resolve));
+  workspace.walk = (async (options: {
+    path: string;
+    onEntry(entry: { path: string; name: string }): void;
+  }) => {
+    await held;
+    if (options.path === ".agents/skills")
+      options.onEntry({ path: ".agents/skills/deploy/SKILL.md", name: "SKILL.md" });
+    return { visited: 0, stop: "done", skippedFolders: [] };
+  }) as never;
+  return release;
+}
+
+test("a chat opens before its folder answers, and a prompt waits for the folder's skills", async () => {
+  const env = environment();
+  env.files[".agents/skills/deploy/SKILL.md"] =
+    "---\nname: deploy\ndescription: Ships the project\n---\nRun it.";
+  const answer = slowWorkspace(env.workspace);
+  const meta = env.newMeta("chat-slow");
+  await env.store.save(meta);
+  const { session } = await env.open(meta);
+  const commands = () => session.snapshot.commands.map((command) => command.name);
+  expect(commands()).not.toContain("skill:deploy");
+
+  let system = "";
+  env.faux.setResponses([
+    (request) => {
+      system = JSON.stringify(request);
+      return fauxAssistantMessage("Done.");
+    },
+  ]);
+  const sent = session.prompt("Ship it");
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  expect(session.snapshot.messages).toEqual([]);
+
+  answer();
+  await sent;
+  await settle(session, idle);
+  expect(commands()).toContain("skill:deploy");
+  expect(system).toContain("Ships the project");
+});
+
+test("an answer to an open question waits for the folder's skills too", async () => {
+  const env = environment();
+  const meta = env.newMeta("chat-ask-slow");
+  await env.store.save(meta);
+  const first = await env.open(meta);
+  env.faux.setResponses([...asking()]);
+  await first.session.prompt("set up caching");
+  await vi.waitFor(() => expect(first.session.questionGate.pending).toBeDefined());
+  await first.session.dispose();
+
+  env.files[".agents/skills/deploy/SKILL.md"] =
+    "---\nname: deploy\ndescription: Ships the project\n---\nRun it.";
+  const answer = slowWorkspace(env.workspace);
+  const requests: string[] = [];
+  env.faux.setResponses([
+    (request) => {
+      requests.push(JSON.stringify(request));
+      return fauxAssistantMessage("Redis it is.");
+    },
+  ]);
+  const { session } = await env.open(env.store.get("chat-ask-slow")!);
+  await vi.waitFor(() => expect(session.questionGate.pending).toBeDefined());
+  session.questionGate.submit(redis);
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(requests).toEqual([]);
+
+  answer();
+  await settle(
+    session,
+    (snapshot) => idle(snapshot) && JSON.stringify(snapshot.messages).includes("Redis it is."),
+  );
+  expect(requests).toHaveLength(1);
+  expect(requests[0]).toContain("Ships the project");
+});
+
+test("a reload that succeeds lets a prompt go that the first load still holds", async () => {
+  const env = environment();
+  const answers = env.workspace.walk;
+  slowWorkspace(env.workspace);
+  const meta = env.newMeta("chat-reload");
+  await env.store.save(meta);
+  const { session } = await env.open(meta);
+  env.faux.setResponses([fauxAssistantMessage("Done.")]);
+  const sent = session.prompt("Ship it");
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  expect(session.snapshot.messages).toEqual([]);
+  // The server is back, though the first read of it still hangs.
+  env.workspace.walk = answers;
+  await session.reloadResources();
+  await sent;
+  await settle(session, idle);
+  expect(JSON.stringify(session.snapshot.messages)).toContain("Done.");
+});
+
+test("closing a chat whose folder never answers ends the prompt waiting in it", async () => {
+  const env = environment();
+  slowWorkspace(env.workspace);
+  const meta = env.newMeta("chat-stuck");
+  await env.store.save(meta);
+  const { session } = await env.open(meta);
+  const sent = session.prompt("Hello").catch((error: Error) => error.message);
+  await session.dispose();
+  expect(await sent).toBe("The chat was closed.");
 });
 
 test("names the chat when the prompt is sent, before the run settles", async () => {

@@ -24,7 +24,7 @@ type Props = {
   onOpenAgent(): void;
   onOpenSession(chatId: string): Promise<void>;
   onOpenSessionInNewTab(chatId: string): Promise<void>;
-  onNewSession(workspaceId: string): Promise<void>;
+  onNewSession(rootUri: string): Promise<void>;
   onDeleteSession(chatId: string): Promise<void>;
   onCreateProject(name: string): Promise<WorkspaceInfo>;
 };
@@ -100,19 +100,21 @@ export function SidebarApp({
       return;
     }
     if (workspaces.length === 1) {
-      void run(`new:${firstWorkspace.id}`, () => onNewSession(firstWorkspace.id));
+      void run(`new:${firstWorkspace.rootUri}`, () => onNewSession(firstWorkspace.rootUri));
       return;
     }
     void pickAcodeSelect(
       "Start a new session in",
-      workspaces.map((workspace) => ({
-        value: workspace.id,
+      // By position: accounts on one server share an id, and a URI can hold a password.
+      workspaces.map((workspace, index) => ({
+        value: String(index),
         text: workspace.name,
         icon: "folder",
       })),
-      state.workspace?.id,
-    ).then((workspaceId) => {
-      if (workspaceId) void run(`new:${workspaceId}`, () => onNewSession(workspaceId));
+      String(workspaces.findIndex((item) => item.rootUri === state.workspace?.rootUri)),
+    ).then((picked) => {
+      const root = picked ? workspaces[Number(picked)]?.rootUri : undefined;
+      if (root) void run(`new:${root}`, () => onNewSession(root));
     });
   };
 
@@ -172,8 +174,8 @@ export function SidebarApp({
               {workspaces.length ? (
                 workspaces.map((workspace) => (
                   <div
-                    class={`as-project${workspace.id === state.workspace?.id ? " active" : ""}`}
-                    key={workspace.id}
+                    class={`as-project${workspace.rootUri === state.workspace?.rootUri ? " active" : ""}`}
+                    key={workspace.rootUri}
                   >
                     <button
                       class="as-project-select"
@@ -192,11 +194,11 @@ export function SidebarApp({
                       type="button"
                       disabled={Boolean(pending)}
                       onClick={() =>
-                        void run(`new:${workspace.id}`, () => onNewSession(workspace.id))
+                        void run(`new:${workspace.rootUri}`, () => onNewSession(workspace.rootUri))
                       }
                       aria-label={`Start session in ${workspace.name}`}
                     >
-                      {pending === `new:${workspace.id}` ? (
+                      {pending === `new:${workspace.rootUri}` ? (
                         <LoaderCircle class="as-spin" size={14} />
                       ) : (
                         <MessageSquarePlus size={14} />

@@ -18,6 +18,16 @@ export type ChatMeta = {
   title: string;
   workspaceId: string;
   workspaceName: string;
+  /**
+   * Root URI of the chat's folder, without credentials. The workspace id is a hash of the URI,
+   * so when the host moves the folder this is what finds the chat its workspace again.
+   */
+  workspaceRoot?: string;
+  /**
+   * Account of a remote folder. Accounts on one server share a workspace id, but the same path
+   * can be a different directory for each. Chats saved before it existed have none.
+   */
+  workspaceUser?: string;
   createdAt: number;
   updatedAt: number;
   /** Pi conversation the chat shows; other conversations are branches made from /tree. */

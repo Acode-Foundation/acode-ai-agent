@@ -31,9 +31,11 @@ async function setupPlugin() {
   vi.resetModules();
   const budget = new SponsorBudget();
   const state = { activeChatId: "owner", chats: [] };
+  const deleted = new Set<string>();
   const controller = {
     sponsorBudget: budget,
     state,
+    hasChat: (chatId: string) => !deleted.has(chatId),
     initialize: vi.fn(),
     selectChat: vi.fn(async (chatId: string) => {
       state.activeChatId = chatId;
@@ -111,6 +113,8 @@ async function setupPlugin() {
   const actions = required(sidebarActions, "sidebar actions");
   return {
     budget,
+    controller,
+    deleted,
     openChat(chatId: string) {
       runtime.open(chatId);
       return required(manager.activeFile, "active tab");
@@ -144,4 +148,19 @@ test("only closing the last tab bound to the offer's chat releases ownership", a
   expect(budget.optInChatId).toBeUndefined();
   budget.offerOptIn("next");
   expect(budget.optInChatId).toBe("next");
+});
+
+test("a tab whose chat was deleted shows the open chat instead of reopening it", async () => {
+  const { controller, deleted, openChat, openChatInNewTab } = await setupPlugin();
+  const main = openChat("owner");
+  const other = await openChatInNewTab("other");
+  main.makeActive();
+  controller.selectChat.mockClear();
+  deleted.add("other");
+  other.makeActive();
+  expect(controller.selectChat).not.toHaveBeenCalled();
+  // The tab is now bound to the open chat: when another chat opens, focusing it asks for its own.
+  controller.state.activeChatId = "third";
+  other.makeActive();
+  expect(controller.selectChat).toHaveBeenCalledWith("owner");
 });

@@ -215,6 +215,9 @@ export class TaskList {
   }
 }
 
+/** Kind of the document a chat keeps its task list in. */
+export const TASKS_DOC_KIND = "acode.tasks";
+
 export function parseTaskStore(value: unknown): TaskStoreData {
   if (!value || typeof value !== "object") return { nextId: 1, tasks: [] };
   const record = value as Partial<TaskStoreData>;
