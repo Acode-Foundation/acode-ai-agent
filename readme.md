@@ -134,7 +134,7 @@ Anthropic is API-key only. Anthropic doesn't allow third-party apps to use Claud
 **Custom models and endpoints**
 
 - In the model picker, paste any model id the provider accepts (e.g. `anthropic/claude-sonnet-4.6` on OpenRouter) to use a model missing from the catalog.
-- **Provider access → Add custom endpoint…** adds a local or hosted OpenAI-compatible server, including llama.cpp, vLLM, LM Studio or Ollama. Set the base URL (e.g. `http://192.168.1.10:8080/v1`), provide an API key only if required, and list model ids or fetch them from `/models`. Up to 20 endpoints. Provider access also lets you replace or remove a saved key.
+- **Provider access → Add custom endpoint…** adds a local or hosted OpenAI-compatible server, including llama.cpp, vLLM, LM Studio or Ollama. Set the base URL (e.g. `http://192.168.1.10:8080/v1`), provide an API key only if required, and list model ids or fetch them from `/models`. Optionally set **Max output tokens** (16384 by default; thinking counts toward it) and **Send thinking level**, which passes the chat's level as `reasoning_effort` (`none` for Off). Up to 20 endpoints. Provider access also lets you replace or remove a saved key.
 - `/scoped-models` chooses which models this agent offers.
 
 ## Tools

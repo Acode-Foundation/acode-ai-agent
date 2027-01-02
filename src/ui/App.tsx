@@ -26,7 +26,11 @@ import type {
   PublicAgentState,
   WorkspaceInfo,
 } from "../core/types";
-import { isLoopbackUrl, type CustomEndpoint } from "../providers/customEndpoints";
+import {
+  DEFAULT_MAX_TOKENS,
+  isLoopbackUrl,
+  type CustomEndpoint,
+} from "../providers/customEndpoints";
 import { providerDescriptors } from "../providers/providerRegistry";
 import { thinkingLevelsFor } from "../providers/thinkingLevels";
 import { backActionId, useBackAction } from "./actionStack";
@@ -2180,6 +2184,8 @@ function EndpointForm({
   const [models, setModels] = useState(
     [...new Set([...(endpoint?.models ?? []), ...extraIds])].join("\n"),
   );
+  const [maxTokens, setMaxTokens] = useState(endpoint?.maxTokens ? String(endpoint.maxTokens) : "");
+  const [sendThinkingLevel, setSendThinkingLevel] = useState(endpoint?.sendThinkingLevel ?? false);
   const [busy, setBusy] = useState<"save" | "probe" | "remove" | "">("");
   const [error, setError] = useState("");
   const urlForHints = baseUrl.includes("://")
@@ -2202,6 +2208,8 @@ function EndpointForm({
           localCompat: true,
           vision: endpoint?.vision ?? false,
           reasoning: endpoint?.reasoning ?? false,
+          maxTokens,
+          sendThinkingLevel,
         },
         apiKey,
       )
@@ -2325,6 +2333,30 @@ function EndpointForm({
       >
         {busy === "probe" ? "Loading…" : "Load from /models"}
       </button>
+      <label class="field-label">
+        Max output tokens (optional)
+        <input
+          value={maxTokens}
+          placeholder={String(DEFAULT_MAX_TOKENS)}
+          inputMode="numeric"
+          onInput={(event) => setMaxTokens(event.currentTarget.value)}
+        />
+      </label>
+      <p class="custom-model-hint">
+        Thinking counts toward this limit. Raise it if a model stops before it answers.
+      </p>
+      <label class="toggle">
+        <span>Send thinking level</span>
+        <input
+          type="checkbox"
+          checked={sendThinkingLevel}
+          onChange={(event) => setSendThinkingLevel(event.currentTarget.checked)}
+        />
+      </label>
+      <p class="custom-model-hint">
+        Sends the chat's level as reasoning_effort, and none for Off. Leave it off if the server
+        rejects that field.
+      </p>
       {error && <p class="custom-model-error">{error}</p>}
       <div class="endpoint-actions">
         <button

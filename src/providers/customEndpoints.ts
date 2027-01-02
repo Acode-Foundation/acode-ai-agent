@@ -31,6 +31,11 @@ const PROVIDER_ID = /^[a-z][a-z0-9-]{0,62}$/;
 const MAX_ENDPOINTS = 20;
 const MAX_MODELS = 50;
 const FETCH_TIMEOUT_MS = 8_000;
+const CONTEXT_WINDOW = 128_000;
+
+export const DEFAULT_MAX_TOKENS = 16_384;
+/** An answer cannot be longer than the context window assumed for these models. */
+export const MAX_MAX_TOKENS = CONTEXT_WINDOW;
 
 export type CustomEndpoint = {
   id: string;
@@ -41,6 +46,10 @@ export type CustomEndpoint = {
   vision: boolean;
   reasoning: boolean;
   localCompat: boolean;
+  /** Output limit sent with each request. Unset uses `DEFAULT_MAX_TOKENS`. */
+  maxTokens?: number;
+  /** Send the chat's thinking level as `reasoning_effort`. Opt-in: some servers refuse it. */
+  sendThinkingLevel?: boolean;
 };
 
 export type CustomEndpointDraft = {
@@ -52,6 +61,8 @@ export type CustomEndpointDraft = {
   vision?: boolean;
   reasoning?: boolean;
   localCompat?: boolean;
+  maxTokens?: number | string;
+  sendThinkingLevel?: boolean;
 };
 
 const RESERVED_PROVIDER_IDS = new Set<string>(BUILTIN_PROVIDER_IDS);
@@ -173,6 +184,13 @@ export function parseOpenAIModelIds(payload: unknown): string[] {
   );
 }
 
+export function parseMaxTokens(value: unknown): number | undefined {
+  const text = typeof value === "number" ? String(value) : typeof value === "string" ? value : "";
+  if (!/^\d+$/.test(text.trim())) return undefined;
+  const limit = Number(text);
+  return limit >= 1 && limit <= MAX_MAX_TOKENS ? limit : undefined;
+}
+
 export function sanitizeCustomEndpoint(
   value: unknown,
   taken: Iterable<string> = [],
@@ -190,6 +208,7 @@ export function sanitizeCustomEndpoint(
     existingId && ![...taken].includes(existingId)
       ? existingId
       : allocateProviderId(name, taken, existingId);
+  const maxTokens = parseMaxTokens(record.maxTokens);
   return {
     id,
     name,
@@ -199,6 +218,8 @@ export function sanitizeCustomEndpoint(
     vision: record.vision !== false,
     reasoning: record.reasoning !== false,
     localCompat: record.localCompat !== false,
+    ...(maxTokens ? { maxTokens } : {}),
+    ...(record.sendThinkingLevel === true ? { sendThinkingLevel: true } : {}),
   };
 }
 
@@ -231,6 +252,9 @@ export function finalizeCustomEndpoint(
   if (draft.id && !current) throw new Error("That custom endpoint no longer exists.");
   const id = current?.id ?? allocateProviderId(name, taken, draft.id);
   if (isReservedProviderId(id)) throw new Error("That name is reserved for a built-in provider.");
+  const maxTokens = parseMaxTokens(draft.maxTokens);
+  if (!maxTokens && String(draft.maxTokens ?? "").trim())
+    throw new Error(`Max output tokens must be a whole number from 1 to ${MAX_MAX_TOKENS}.`);
   return {
     id,
     name,
@@ -240,6 +264,8 @@ export function finalizeCustomEndpoint(
     vision: draft.vision !== false,
     reasoning: draft.reasoning !== false,
     localCompat: draft.localCompat !== false,
+    ...(maxTokens ? { maxTokens } : {}),
+    ...(draft.sendThinkingLevel === true ? { sendThinkingLevel: true } : {}),
   };
 }
 
@@ -296,18 +322,22 @@ export function customEndpointModel(
   modelId: string,
 ): Model<"openai-completions"> {
   const id = sanitizeModelId(modelId) ?? modelId;
+  const sendLevel = endpoint.sendThinkingLevel === true;
+  const compat = endpoint.localCompat ? { ...LOCAL_OPENAI_COMPAT } : undefined;
   return {
     id,
     name: id,
     api: "openai-completions",
     provider: endpoint.id,
     baseUrl: endpoint.baseUrl,
-    reasoning: endpoint.reasoning,
+    reasoning: endpoint.reasoning || sendLevel,
     input: endpoint.vision ? ["text", "image"] : ["text"],
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-    contextWindow: 128_000,
-    maxTokens: 16_384,
-    compat: endpoint.localCompat ? { ...LOCAL_OPENAI_COMPAT } : undefined,
+    contextWindow: CONTEXT_WINDOW,
+    maxTokens: endpoint.maxTokens ?? DEFAULT_MAX_TOKENS,
+    compat: sendLevel ? { ...compat, supportsReasoningEffort: true } : compat,
+    // Without a value for "off" nothing is sent, and a model that thinks by default keeps thinking.
+    ...(sendLevel ? { thinkingLevelMap: { off: "none" } } : {}),
   };
 }
 

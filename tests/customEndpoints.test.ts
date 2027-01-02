@@ -125,6 +125,36 @@ test("builds a streamable openai-completions provider from the endpoint", () => 
   expect(provider.getModels().map((item) => item.id)).toEqual(["gpt-oss:20b"]);
 });
 
+test("output limit and thinking level are opt-in per endpoint", () => {
+  const draft = { name: "Hosted", baseUrl: "https://api.example.com/v1", models: "a-model" };
+  const plain = finalizeCustomEndpoint({ ...draft, reasoning: false, maxTokens: "" }, []);
+  expect(plain).not.toHaveProperty("maxTokens");
+  expect(plain).not.toHaveProperty("sendThinkingLevel");
+  const before = customEndpointModel(plain, "a-model");
+  expect(before.maxTokens).toBe(16_384);
+  expect(before.reasoning).toBe(false);
+  expect(before.compat).toEqual(LOCAL_OPENAI_COMPAT);
+  expect(before.thinkingLevelMap).toBeUndefined();
+
+  const tuned = finalizeCustomEndpoint(
+    { ...draft, reasoning: false, maxTokens: " 64000 ", sendThinkingLevel: true },
+    [],
+  );
+  const model = customEndpointModel(tuned, "a-model");
+  expect(model.maxTokens).toBe(64_000);
+  expect(model.reasoning).toBe(true);
+  expect(model.compat).toEqual({ ...LOCAL_OPENAI_COMPAT, supportsReasoningEffort: true });
+  expect(model.thinkingLevelMap).toEqual({ off: "none" });
+  expect(sanitizeCustomEndpoints([tuned])).toEqual([tuned]);
+});
+
+test("rejects an unusable output limit, and drops one already saved", () => {
+  const draft = { name: "Hosted", baseUrl: "https://api.example.com/v1", models: "a-model" };
+  for (const maxTokens of ["0", "-5", "1.5", "lots", "128001"])
+    expect(() => finalizeCustomEndpoint({ ...draft, maxTokens }, [])).toThrow("Max output tokens");
+  expect(sanitizeCustomEndpoints([{ ...draft, maxTokens: -1 }])[0]).not.toHaveProperty("maxTokens");
+});
+
 test("local presets use LAN IPs and llama.cpp / vLLM ports", () => {
   expect(LOCAL_ENDPOINT_PRESETS.map((preset) => preset.name)).toEqual([
     "llama.cpp",
